@@ -42,6 +42,10 @@ export const preordersApi = {
   create: (data: PreOrderCreate) => httpClient.post<PreOrder>(`${BASE}/`, data),
   update: (id: number, data: Partial<PreOrderCreate>) =>
     httpClient.put<PreOrder>(`${BASE}/${id}`, data),
+  // Corrects the client of an open quote. Its own PATCH, never part of «Actualizar cotización»: the
+  // review link stays and shows the new client.
+  changeClient: (id: number, clientId: number) =>
+    httpClient.patch<PreOrder>(`${BASE}/${id}/client`, { clientId }),
   remove: (id: number) => httpClient.delete<null>(`${BASE}/${id}`),
   // Answers with the SUMMARY, not the detail: the endpoint deliberately skips the recompute so the
   // wait lands on the destination page (which has a loading state) instead of on the button.

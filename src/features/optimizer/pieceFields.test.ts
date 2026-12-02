@@ -58,6 +58,17 @@ describe('tapacantoOptions', () => {
     const options = tapacantoOptions(banding({ productId: '3' }), 'Soft', COORD, CATALOG, BY_ID)
     expect(options.map((o) => o.value)).toEqual(['', '1', '3'])
   })
+
+  it('offers the tapes other rows already use, after the coordinated ones and of the same type', () => {
+    const options = tapacantoOptions(banding(), 'Soft', COORD, CATALOG, BY_ID, ['3', '4', '1'])
+    expect(options.map((o) => o.value)).toEqual(['', '1', '3'])
+    expect(options[2]).toEqual({ value: '3', label: 'CHM 19X0.45MM', sublabel: 'TC-3 · en uso' })
+  })
+
+  it('offers every tape in use when the type is not stated, and skips one it does not know', () => {
+    const options = tapacantoOptions(banding(), '', COORD, CATALOG, BY_ID, ['4', '99'])
+    expect(options.map((o) => o.value)).toEqual(['', '1', '2', '4'])
+  })
 })
 
 describe('withCantoNotation', () => {

@@ -37,6 +37,10 @@ export interface EditorShortcuts {
   onOpenDrafts?: () => void
   // Ctrl/Cmd+S
   onSaveDraft?: () => void
+  // Ctrl/Cmd+V with a copied cell and rows checked, outside a field: pastes the cell onto them. The
+  // grid takes the key first when the caret is in one of its cells (and marks it handled); this is
+  // the rest, above all <body> after a click on a checkbox.
+  onPasteCopied?: () => void
   // Alt+← / Alt+→. Unlike the rest these stay inert inside a field — see the guard below.
   onPrevStep?: () => void
   onNextStep?: () => void
@@ -82,6 +86,7 @@ export const useEditorShortcuts = (handlers: EditorShortcuts): void => {
         onSaveDraft,
         onPrevStep,
         onNextStep,
+        onPasteCopied,
       } = ref.current
       const mod = e.ctrlKey || e.metaKey
       // With Shift held the browser reports the uppercase letter.
@@ -146,6 +151,11 @@ export const useEditorShortcuts = (handlers: EditorShortcuts): void => {
       // working on the text being edited. Alt+←/→ is here rather than above for that last reason:
       // on macOS it moves the caret by word, which a pieces grid full of inputs needs.
       if (isTextEntry(e.target)) return
+      if (mod && key === 'v' && onPasteCopied && !e.defaultPrevented) {
+        e.preventDefault()
+        onPasteCopied()
+        return
+      }
       if (mod && key === 'z' && onUndo) {
         e.preventDefault()
         onUndo()

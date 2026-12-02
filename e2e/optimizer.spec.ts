@@ -315,3 +315,111 @@ test('borrar un borrador pregunta encima de Borradores, que sigue abierto', asyn
   await expect(question).toBeHidden()
   await expect(drafts).toBeVisible()
 })
+
+// A tape that is not the board's coordinated one used to be picked row by row from the whole
+// catalogue. Now it is copied once (Ctrl+C on its cell) and pasted (Ctrl+V) onto the checked rows,
+// however far apart, and the next rows offer it «en uso» in their own list.
+test('un tapacanto elegido a mano se copia a filas salteadas', async ({ page, api }) => {
+  const black = edgeBandingProduct({
+    id: '22',
+    code: 'TC-NG-19',
+    name: 'TAPACANTO NEGRO 19X0.45MM',
+    alias: 'NGR',
+  })
+  api.list<Product>('/products/', (req) =>
+    new URL(req.url()).searchParams.get('type') === 'edge_banding' ? [TAPE, black] : [BOARD],
+  )
+  api.post('/optimize/', planResponse())
+  const withTape = (p: ReturnType<typeof piece>, productId: string) => ({
+    ...p,
+    edgeBanding: { ...p.edgeBanding, productId },
+  })
+  await seedOptimizer(
+    page,
+    [boardMaterial()],
+    [
+      withTape(piece(720, 560, 1, 'Puerta', { left: true }), black.id),
+      withTape(piece(720, 400, 1, 'Lateral', { left: true }), TAPE.id),
+      withTape(piece(600, 400, 1, 'Repisa', { left: true }), TAPE.id),
+      withTape(piece(720, 396, 1, 'Puerta 2', { left: true }), TAPE.id),
+    ],
+  )
+
+  await page.goto('/preorders/new')
+  const rows = page.locator('.pieces-table tbody tr')
+  const tapacanto = (row: number) =>
+    rows.nth(row).locator('[data-copy-field="edgeBandingProductId"] button').first()
+
+  await tapacanto(0).focus()
+  await page.keyboard.press('Control+c')
+  await expect(page.getByText('Copiado: Tapacanto')).toBeVisible()
+
+  await page.getByLabel('Seleccionar pieza 2').check()
+  await page.getByLabel('Seleccionar pieza 4').check()
+  await expect(page.getByRole('button', { name: 'Pegar tapacanto (2)' })).toBeVisible()
+  await page.keyboard.press('Control+v')
+
+  await expect(tapacanto(1)).toContainText('NEGRO')
+  await expect(tapacanto(2)).toContainText('BLANCO')
+  await expect(tapacanto(3)).toContainText('NEGRO')
+
+  // The third row keeps the coordinated tape, but its list now offers the black one too.
+  await tapacanto(2).click()
+  await expect(page.locator('.dropdown-menu.show').getByText('TC-NG-19 · en uso')).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await page
+    .locator('.action-bar')
+    .getByRole('button', { name: /Optimización/ })
+    .click()
+  await expect.poll(() => api.requests('POST', '/optimize/').length).toBe(1)
+  const payload = api.requests('POST', '/optimize/')[0]?.postDataJSON() as OptimizePayload
+  expect(payload.requirements.map((r) => r.edgeBanding?.productId)).toEqual([22, 22, 20, 22])
+})
+
+// The template a seller hands a client, and the filled copy coming back: the server reads the
+// workbook into rows, which go through the same import as a paste from Excel.
+test('la plantilla Excel se descarga y el archivo lleno se importa', async ({ page, api }) => {
+  await seedOptimizer(page, [boardMaterial()])
+  api.get('/optimize/pieces-template', 'xlsx')
+  api.post('/optimize/spreadsheet-rows', {
+    sheet: 'Despiece',
+    rows: [
+      [
+        'Material',
+        'Largo (mm)',
+        'Ancho (mm)',
+        'Cantidad',
+        'Descripción',
+        'Canto',
+        'Tipo de canto',
+        'Rotar',
+      ],
+      [`${BOARD.name} (${BOARD.code})`, '720', '560', '2', 'Lateral', '2L1C', 'CS', 'no'],
+      [`${BOARD.name} (${BOARD.code})`, '600', '400', '3', 'Repisa', '', '', 'sí'],
+    ],
+  })
+
+  await page.goto('/preorders/new')
+  await page.getByRole('button', { name: 'Acciones' }).click()
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Plantilla Excel para clientes' }).click()
+  expect((await download).suggestedFilename()).toBe('plantilla-despiece.xlsx')
+
+  await page.getByRole('button', { name: 'Acciones' }).click()
+  await page.getByRole('button', { name: /Importar \/ Pegar/ }).click()
+  const dialog = page.getByRole('dialog', { name: 'Importar piezas' })
+  await dialog.getByLabel('…o desde archivo').setInputFiles({
+    name: 'despiece-cliente.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: Buffer.from('PK'),
+  })
+  await expect.poll(() => api.requests('POST', '/optimize/spreadsheet-rows').length).toBe(1)
+  await dialog.getByRole('button', { name: 'Agregar 2 piezas' }).click()
+  await expect(dialog).toBeHidden()
+
+  await expect(page.getByLabel('Etiqueta de la pieza 1')).toHaveValue('Lateral')
+  await expect(page.getByLabel('Canto de la pieza 1')).toHaveValue('2L1C')
+  await expect(page.getByLabel('Cantidad de la pieza 2')).toHaveValue('3')
+  await expect(page.getByLabel('Canto de la pieza 2')).toHaveValue('—')
+})

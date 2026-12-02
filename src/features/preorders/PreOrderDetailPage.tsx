@@ -40,11 +40,12 @@ import {
   usePreOrder,
   usePreOrderReviewLinkInfo,
   useUpdatePreOrder,
+  useChangePreOrderClient,
 } from './usePreOrders'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
-import { MASK } from 'src/shared/analytics'
+import { MASK, track } from 'src/shared/analytics'
 import { ApiError } from 'src/shared/api/types'
 import { clientName, fmtDate, fmtDateTime, fmtM2 } from 'src/shared/utils/format'
 import Icon from 'src/shared/icons/Icon'
@@ -83,6 +84,7 @@ import { useCollapsedGroups } from 'src/features/optimizer/useCollapsedGroups'
 import { usePiecesNavigation } from 'src/features/optimizer/usePiecesNavigation'
 import PiecesNav from 'src/features/optimizer/PiecesNav'
 import { useEditorShortcuts } from 'src/features/optimizer/useEditorShortcuts'
+import { usePasteCopiedCell } from 'src/features/optimizer/usePasteCopiedCell'
 import OptimizerActionsMenu from 'src/features/optimizer/OptimizerActionsMenu'
 import PiecesSelectionBar from 'src/features/optimizer/PiecesSelectionBar'
 import PiecesSummary from 'src/features/optimizer/PiecesSummary'
@@ -95,6 +97,8 @@ import { bandingLookup } from 'src/features/optimizer/pieceFields'
 import { assemblyRowIssues } from 'src/features/optimizer/assemblyRows'
 import AssemblyIssuesAlert from 'src/features/optimizer/AssemblyIssuesAlert'
 import { Modal, ModalTitle } from 'src/shared/components/Modal'
+import ChangeClientModal from 'src/features/clients/ChangeClientModal'
+import { useToastStore } from 'src/shared/store/toastStore'
 
 // The quote on a phone, in three parts, the way the client's own review splits it: the money
 // (Resumen), what is being cut (Piezas) and the plan (Plano). The status strip and its share action
@@ -318,6 +322,9 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
   // feeds the dirty signature) only moves when the user confirms.
   const [showReference, setShowReference] = useState(false)
   const [referenceDraft, setReferenceDraft] = useState('')
+  // The wrong client picked when the quote was created. Saved at once with its own PATCH: it is not
+  // a pending edit of «Actualizar cotización», and it touches neither the plan nor the review link.
+  const [showClient, setShowClient] = useState(false)
 
   // The despiece panel lives in a search param, not in component state: `AppContent` keys its
   // ErrorBoundary on `location.pathname`, so a sub-route would remount this page and destroy the
@@ -354,6 +361,7 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
   const bandingById = useMemo(() => bandingLookup([], edgeBandings), [edgeBandings])
 
   const editor = usePiecesEditor(materials, initialFormData?.requirements)
+  const pasteCopiedCell = usePasteCopiedCell(editor)
   const groups = useCollapsedGroups(materials)
   // Same navigation as the wizard's Despiece step: the panel has the same twelve-column table and
   // the same problem of several materials with many pieces each.
@@ -373,6 +381,10 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
   useEditorShortcuts({
     onUndo: piecesOpen && editor.canUndo ? editor.undo : undefined,
     onDeleteSelection: piecesOpen && editor.selected.size > 0 ? editor.removeSelected : undefined,
+    onPasteCopied:
+      piecesOpen && editor.copied && editor.selected.size > 0
+        ? () => pasteCopiedCell(editor.selected)
+        : undefined,
     onToggleCollapseAll: piecesOpen ? groups.toggleAll : undefined,
     onFind: piecesOpen ? nav.focusSearch : undefined,
     onImport: piecesOpen ? () => setShowImport(true) : undefined,
@@ -400,6 +412,8 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
   const { data: servicesCatalog } = useServices({ isActive: true, limit: 100 })
   const serviceCatalog = servicesCatalog?.items ?? []
   const updatePreOrder = useUpdatePreOrder()
+  const changeClient = useChangePreOrderClient()
+  const addToast = useToastStore((st) => st.addToast)
   const deletePreOrder = useDeletePreOrder()
   const createReviewLink = useCreatePreOrderReviewLink()
   const duplicatePreOrder = useDuplicatePreOrder()
@@ -675,6 +689,22 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
   const expiringSoon = isExpiringSoon(preOrder.expiresAt, preOrder.status)
   const hasHistory = !!preOrder.history && preOrder.history.length > 0
 
+  const openClient = () => {
+    changeClient.reset()
+    setShowClient(true)
+  }
+  const confirmClient = (client: { id: string }) =>
+    changeClient.mutate(
+      { id: preOrder.id, clientId: Number(client.id) },
+      {
+        onSuccess: () => {
+          setShowClient(false)
+          track('client_changed', { record: 'preorder' })
+          addToast('Cliente cambiado', 'success')
+        },
+      },
+    )
+
   const openReference = () => {
     setReferenceDraft(notes)
     setShowReference(true)
@@ -713,9 +743,21 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
               does the same. On a phone each fact takes its own line: wrapped inline, a date broke
               inside «10:17 p. m.» and the due date's ⚠ fell alone onto the next line. */}
           <div className="text-body-secondary small fact-line">
-            <span {...MASK}>
-              {clientLabel}
-              {preOrder.client.identifier && ` @${preOrder.client.identifier}`}
+            <span>
+              <span {...MASK}>
+                {clientLabel}
+                {preOrder.client.identifier && ` @${preOrder.client.identifier}`}
+              </span>
+              {canEdit && (
+                <CButton
+                  color="link"
+                  size="sm"
+                  className="p-0 ms-2 align-baseline text-nowrap"
+                  onClick={openClient}
+                >
+                  Cambiar
+                </CButton>
+              )}
             </span>
             {isGlobalBranch && (
               <span>
@@ -1106,6 +1148,22 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
           />
         </CModalBody>
       </Modal>
+
+      <ChangeClientModal
+        visible={showClient}
+        onClose={() => setShowClient(false)}
+        current={preOrder.client}
+        onConfirm={confirmClient}
+        pending={changeClient.isPending}
+        error={changeClient.error}
+        requirePhone={preOrder.status !== 'draft'}
+        hint={
+          preOrder.status === 'draft'
+            ? 'Se guarda de inmediato. El plan y los precios no cambian.'
+            : 'Se guarda de inmediato. El enlace de revisión sigue siendo el mismo y mostrará el ' +
+              'cliente nuevo; el plan y los precios no cambian.'
+        }
+      />
 
       {/* Reference */}
       <Modal visible={showReference} onClose={() => setShowReference(false)} fullscreen="md">

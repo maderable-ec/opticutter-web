@@ -35,28 +35,54 @@ export const CSV_COLUMNS_HINT = CSV_COLUMNS.map((c) =>
   c === 'Prioridad' ? 'Prioridad (se ignora)' : c,
 ).join(' · ')
 
-// Known header words used to detect (and skip) a header row.
-const HEADER_WORDS = [
-  'material',
-  'alto',
-  'altura',
-  'height',
-  'ancho',
-  'width',
-  'cant',
-  'cantidad',
-  'qty',
-  'quantity',
-  'prior',
-  'prioridad',
-  'priority',
-  'etiqueta',
-  'label',
-  'nombre',
-  'rotar',
-  'rotate',
-  'giro',
-]
+// The columns the import knows by NAME, each with the header words that name it (compared after
+// `headerKey`: lower case, no accents, no "(mm)"). A header row naming Largo AND Ancho is read by
+// name, so a file may bring its columns in any order and leave some out: the client template does
+// (Material · Largo (mm) · Ancho (mm) · Cantidad · Descripción · Canto · Tipo de canto · Rotar —
+// `TEMPLATE_COLUMNS` in the API's `optimizations/pieces_spreadsheet.py`; a header renamed there has
+// to be an alias here). Without such a header a row is positional: the workshop program's layout,
+// `CSV_COLUMNS`, as it always was.
+type ImportColumn =
+  | 'material'
+  | 'height'
+  | 'width'
+  | 'quantity'
+  | 'priority'
+  | 'label'
+  | 'rotate'
+  | 'canto'
+  | 'bandType'
+export const HEADER_ALIASES: Record<ImportColumn, string[]> = {
+  material: ['material', 'tablero'],
+  height: ['largo', 'alto', 'altura', 'height', 'length'],
+  width: ['ancho', 'width'],
+  quantity: ['cantidad', 'cant', 'cant.', 'qty', 'quantity'],
+  priority: ['prioridad', 'prior', 'priority'],
+  label: ['etiqueta', 'label', 'nombre', 'descripcion', 'pieza'],
+  rotate: ['rotar', 'rotate', 'giro', 'girar'],
+  canto: ['canto', 'cantos'],
+  bandType: ['tipo de canto', 'tipo canto', 'tipo'],
+}
+
+// The workshop program's positions (`CSV_COLUMNS`), for a file with no header or an unknown one.
+const POSITIONAL: Partial<Record<ImportColumn, number>> = {
+  material: 0,
+  height: 1,
+  width: 2,
+  quantity: 3,
+  priority: 4,
+  label: 5,
+  rotate: 6,
+}
+
+// A header cell as the aliases are written: "Largo (mm)" → "largo", "Descripción" → "descripcion".
+const headerKey = (cell: string): string => normalizeText(cell.replace(/\(.*?\)/g, ' '))
+
+const COLUMN_OF = new Map<string, ImportColumn>(
+  (Object.entries(HEADER_ALIASES) as [ImportColumn, string[]][]).flatMap(([column, words]) =>
+    words.map((w) => [w, column] as const),
+  ),
+)
 
 // Anything outside this set (including 'no', '0', 'false' and a blank cell) reads as "do not rotate".
 const TRUE_WORDS = new Set(['si', 'sí', 'x', '1', 'true', 'verdadero', 'yes', '✓'])
@@ -105,10 +131,18 @@ const splitLine = (line: string, delimiter: string): string[] => {
 
 // Treat as a header if ≥2 cells exactly match a known word (avoids false positives
 // for labels that happen to contain "alto", "ancho", etc.).
-const looksLikeHeader = (cells: string[]): boolean => {
-  const words = new Set(HEADER_WORDS)
-  const hits = cells.filter((c) => words.has(normalizeText(c))).length
-  return hits >= 2
+const looksLikeHeader = (cells: string[]): boolean =>
+  cells.filter((c) => COLUMN_OF.has(headerKey(c))).length >= 2
+
+// Where each column is: by name when the header names Largo and Ancho, by position otherwise.
+const columnsOf = (header: string[] | null): Partial<Record<ImportColumn, number>> => {
+  if (!header) return POSITIONAL
+  const byName: Partial<Record<ImportColumn, number>> = {}
+  header.forEach((cell, index) => {
+    const column = COLUMN_OF.get(headerKey(cell))
+    if (column && byName[column] === undefined) byName[column] = index
+  })
+  return byName.height !== undefined && byName.width !== undefined ? byName : POSITIONAL
 }
 
 // A parsed row before it is bound to a material group: it keeps the raw Material cell so the
@@ -256,26 +290,33 @@ export const parsePieces = (text: string): ParsedPieces => {
   const rows: RawPieceRow[] = []
   const delimiter = detectDelimiter(text)
   const lines = text.split(/\r?\n/).filter((l) => l.trim() !== '')
+  const first = lines[0] === undefined ? null : splitLine(lines[0], delimiter)
+  const header = first && looksLikeHeader(first) ? first : null
+  const columns = columnsOf(header)
 
   lines.forEach((line, idx) => {
+    if (idx === 0 && header) return // skip header row
     const cells = splitLine(line, delimiter)
-    if (idx === 0 && looksLikeHeader(cells)) return // skip header row
-
-    // The hole is the Prioridad slot: still occupied in the file, no longer read by the editor.
-    const [material = '', alto = '', ancho = '', cant = '', , etiqueta = '', rotar = ''] = cells
+    // The Prioridad slot is never read: still occupied in the workshop's files, not in the editor.
+    const cell = (column: ImportColumn): string => {
+      const index = columns[column]
+      return index === undefined ? '' : (cells[index] ?? '').trim()
+    }
     const lineNo = idx + 1
 
-    const q = parseNum(cant)
-    const rot = normalizeText(rotar)
+    const q = parseNum(cell('quantity'))
+    const rot = normalizeText(cell('rotate'))
 
     const row: RawPieceRow = {
-      materialText: material.trim(),
-      height: parseNum(alto),
-      width: parseNum(ancho),
+      materialText: cell('material'),
+      height: parseNum(cell('height')),
+      width: parseNum(cell('width')),
       quantity: q === '' ? 1 : q,
       canRotate: TRUE_WORDS.has(rot),
       lineNo,
-      ...readEtiqueta(etiqueta.trim()),
+      ...(columns.canto === undefined
+        ? readEtiqueta(cell('label'))
+        : readCantoColumns(cell('canto'), cell('bandType'), cell('label'), lineNo, warnings)),
     }
 
     if (Number(row.height) <= 0 || Number(row.width) <= 0) {
@@ -286,6 +327,36 @@ export const parsePieces = (text: string): ParsedPieces => {
 
   return finish(rows, warnings)
 }
+
+// A file with its own Canto column (the client template) says the banding there and the type in
+// «Tipo de canto»; its Descripción is only the piece's name, never read as banding. A Canto the
+// notation does not explain is reported and left out, so the row still imports.
+const readCantoColumns = (
+  canto: string,
+  bandType: string,
+  label: string,
+  lineNo: number,
+  warnings: string[],
+): Pick<RawPieceRow, 'label' | 'canto'> => {
+  if (!canto) return { label }
+  const parsed = parseCantoLabel(`${canto} ${bandType}`)
+  if (parsed && !parsed.leftover) return { label, canto: parsed }
+  warnings.push(
+    `Fila ${lineNo}: el canto «${[canto, bandType].filter(Boolean).join(' ')}» no se entiende ` +
+      '(usa 1L, 2L1C, 4L… y CS o CD).',
+  )
+  return { label }
+}
+
+// Rows of cells (an uploaded workbook, as `POST /optimize/spreadsheet-rows` reads it) as the text a
+// paste from Excel would be, so they go through the very same parser — and show in the dialog's box
+// as what was read. A cell with a quote is quoted, the way `splitLine` reads it back.
+export const rowsToTsv = (rows: string[][]): string =>
+  rows
+    .map((cells) =>
+      cells.map((c) => (c.includes('"') ? `"${c.replace(/"/g, '""')}"` : c)).join('\t'),
+    )
+    .join('\n')
 
 // A Material column full of numbers almost always means the CSV omitted that column: the parser is
 // positional, so Largo lands in it. Used to warn instead of silently importing garbage material names.

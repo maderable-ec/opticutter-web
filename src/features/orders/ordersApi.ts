@@ -9,6 +9,7 @@ import type {
   AssociateInvoicePayload,
   Attachment,
   ChangeBranchPayload,
+  ChangeClientPayload,
   CuttingPlan,
   MarkPieceResponse,
   Order,
@@ -74,6 +75,8 @@ export const ordersApi = {
     httpClient.patch<Order>(`${BASE}/${id}/status`, data),
   changeBranch: (id: string, data: ChangeBranchPayload) =>
     httpClient.patch<Order>(`${BASE}/${id}/branch`, data),
+  changeClient: (id: string, data: ChangeClientPayload) =>
+    httpClient.patch<Order>(`${BASE}/${id}/client`, data),
   setPriority: (id: string, data: SetPriorityPayload) =>
     httpClient.patch<Order>(`${BASE}/${id}/priority`, data),
   associateInvoice: (id: string, data: AssociateInvoicePayload) =>

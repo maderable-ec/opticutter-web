@@ -10,6 +10,7 @@ import type {
   ActivityType,
   PauseActivityPayload,
   ChangeBranchPayload,
+  ChangeClientPayload,
   CuttingPlan,
   MarkPieceResponse,
   SetPriorityPayload,
@@ -82,6 +83,20 @@ export const useChangeOrderBranch = () => {
       void qc.invalidateQueries({ queryKey: ['orders', id] })
       void qc.invalidateQueries({ queryKey: ['orders'] })
       void qc.invalidateQueries({ queryKey: WORKSHOP_QUEUE_KEY })
+    },
+  })
+}
+
+// Correcting the client of a confirmed order. Its quote moves along on the server, so the quotes are
+// refreshed too: the quote's detail reads the client off its own record.
+export const useChangeOrderClient = () => {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, data }: { id: string; data: ChangeClientPayload }) =>
+      ordersApi.changeClient(id, data),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['orders'] })
+      void qc.invalidateQueries({ queryKey: ['preorders'] })
     },
   })
 }

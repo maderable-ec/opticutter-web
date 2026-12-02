@@ -41,7 +41,9 @@ import EdgeBandingPickerModal from './EdgeBandingPickerModal'
 import SpecialEdgesCell from './SpecialEdgesCell'
 import { cantoLimit, specialSidesOf } from './specialEdges'
 import { useToastStore } from 'src/shared/store/toastStore'
-import { skippedFillMessage } from './usePiecesEditor'
+import { COPYABLE_FIELDS, skippedFillMessage } from './usePiecesEditor'
+import { usePasteCopiedCell } from './usePasteCopiedCell'
+import { track } from 'src/shared/analytics'
 import type {
   FillScope,
   FillableField,
@@ -79,6 +81,28 @@ interface PieceRowsTableProps {
   // paints them: the list is never filtered or reordered, because every index here is positional.
   matches?: Set<number>
   activeMatch?: number | null
+}
+
+// A control where the keyboard edits text: Ctrl+C / Ctrl+V there are the browser's (copy what is
+// selected, paste the clipboard's text), except in the cases `handleClipboardKeys` names.
+const TEXT_INPUT_TYPES = new Set(['text', 'number', 'search', ''])
+const isTextEntry = (el: EventTarget | null): el is HTMLInputElement | HTMLTextAreaElement =>
+  el instanceof HTMLTextAreaElement ||
+  (el instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(el.type))
+// Whether a text box has characters selected. Only asked of `type="text"`: Chrome throws when
+// `selectionStart` is read from a number input (see the Gotchas).
+const hasTextSelection = (el: HTMLInputElement | HTMLTextAreaElement): boolean =>
+  el.type !== 'number' && el.selectionStart !== el.selectionEnd
+
+// The cell (column, row) an event happened in: the copyable columns' cells carry
+// `data-copy-field`, every row carries its flat index.
+const cellOf = (el: EventTarget | null): { field?: FillableField; flat?: number } => {
+  if (!(el instanceof HTMLElement)) return {}
+  const field = el.closest<HTMLElement>('[data-copy-field]')?.dataset.copyField as
+    | FillableField
+    | undefined
+  const flatAttr = el.closest<HTMLElement>('[data-piece-flat]')?.dataset.pieceFlat
+  return { field, flat: flatAttr == null ? undefined : Number(flatAttr) }
 }
 
 // Fields that accept a pasted column of values to create rows.
@@ -228,8 +252,13 @@ const PieceRowsTable = ({
     toggleSelect,
     selectMany,
     pasteIntoField,
+    pasteIntoRows,
     pasteRows,
+    copied,
+    copyCell,
+    clearCopied,
   } = editor
+  const pasteCopiedCell = usePasteCopiedCell(editor)
 
   // Lookup for every edge banding we might reference (coordinated + global fallback): used to
   // derive a piece's displayed band type from its assigned tapacanto product.
@@ -280,6 +309,61 @@ const PieceRowsTable = ({
     update(flat, 'edgeBanding', withBandingProduct(req.edgeBanding, productId, byId))
 
   const pickerReq = pickerRow == null ? undefined : rows[pickerRow]
+
+  // The tapacantos already chosen anywhere in this despiece. Offered in every row's list beside the
+  // board's coordinated ones, so a tape picked from the whole catalogue once (a contrast, a design
+  // the board does not coordinate) is one click away on the next row instead of a catalogue search.
+  const inUseBandings = useMemo(
+    () => [
+      ...new Set(
+        editor.requirements.map((r) => String(r.edgeBanding.productId ?? '')).filter(Boolean),
+      ),
+    ],
+    [editor.requirements],
+  )
+
+  // Ctrl+C on a structured cell (Canto, Tipo, Tapacanto, C. especiales) copies it, and Ctrl+V pastes
+  // it onto the checked rows — of any material — or onto the row the caret is in. The text columns
+  // keep the browser's copy and paste; so does the C. especiales box while it has text selected, and
+  // it takes a paste only of its own column, while empty. Esc lets go of the copied cell.
+  const handleClipboardKeys = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key === 'Escape') {
+      if (copied) clearCopied()
+      return
+    }
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return
+    const key = e.key.toLowerCase()
+    if (key !== 'c' && key !== 'v') return
+    const target = e.target
+    const { field, flat } = cellOf(target)
+    const editingText = isTextEntry(target)
+
+    if (key === 'c') {
+      if (!field || flat == null) return
+      if (editingText && hasTextSelection(target)) return
+      e.preventDefault()
+      copyCell(flat, field)
+      addToast(
+        `${COPYABLE_FIELDS[field] ?? 'Celda'} copiado: marca las filas y pulsa Ctrl+V, o «Pegar» abajo.`,
+        'info',
+      )
+      return
+    }
+
+    if (!copied) return
+    if (editingText && !(field === copied.field && target.value === '')) return
+    const targets = selected.size > 0 ? [...selected] : flat != null ? [flat] : []
+    if (targets.length === 0) return
+    // Marked handled, so the page's window-level Ctrl+V does not paste a second time.
+    e.preventDefault()
+    pasteCopiedCell(targets)
+  }
+
+  // The outline of the copied cell: dashed, like Excel's marching ants.
+  const copiedStyle = (field: FillableField, flat: number): CSSProperties =>
+    copied && copied.field === field && editor.requirements[flat] === copied.src
+      ? { outline: '2px dashed var(--cui-primary)', outlineOffset: -3 }
+      : {}
 
   // Programmatically focus a cell by local position (data-row / data-col).
   const focusCell = useCallback((row: number, col: number) => {
@@ -397,9 +481,27 @@ const PieceRowsTable = ({
         .split(/\r?\n/)
         .map((s) => s.trim())
         .filter(Boolean)
-      if (lines.length <= 1) return
-
       const active = document.activeElement as HTMLElement | null
+      if (lines.length <= 1) {
+        // One value pasted into a cell of a CHECKED row lands in that column of every checked row
+        // (any material): the selection is how a value reaches rows that are not next to each other.
+        const field = active?.dataset.field as PasteableField | undefined
+        const flat = cellOf(active).flat
+        if (
+          lines.length === 1 &&
+          selected.size > 1 &&
+          field &&
+          PASTEABLE_FIELDS.has(field) &&
+          flat != null &&
+          selected.has(flat)
+        ) {
+          e.preventDefault()
+          pasteIntoRows(field, lines[0] ?? '', selected)
+          track('pieces_cells_pasted', { rows: selected.size })
+        }
+        return
+      }
+
       const rawRow = Number(active?.dataset.row)
       const startFlat = flatOf(isNaN(rawRow) ? 0 : rawRow)
 
@@ -420,7 +522,7 @@ const PieceRowsTable = ({
       pasteIntoField(startFlat, field, lines)
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pasteRows, pasteIntoField, startIndex, materialUid],
+    [pasteRows, pasteIntoField, pasteIntoRows, selected, startIndex, materialUid],
   )
 
   // Local row under the pointer's Y coordinate (clamped to this group's rows).
@@ -542,7 +644,7 @@ const PieceRowsTable = ({
   // `.pieces-pane`), so the wheel does the same thing everywhere and one `scrollIntoView` reaches
   // any row without having to drive a second, nested scroll box.
   return (
-    <div ref={containerRef} onPaste={handlePaste}>
+    <div ref={containerRef} onPaste={handlePaste} onKeyDown={handleClipboardKeys}>
       <CTable small bordered className="mb-0 pieces-table">
         <CTableHead>
           <CTableRow>
@@ -643,6 +745,7 @@ const PieceRowsTable = ({
               boardEdgeBandings,
               edgeBandings,
               byId,
+              inUseBandings,
             )
             const assignedId = String(req.edgeBanding.productId)
             const assigned = assignedId ? byId.get(assignedId) : undefined
@@ -791,7 +894,10 @@ const PieceRowsTable = ({
                     abbreviation that used to sit here is gone — the Tipo column beside it shows the
                     same derived value in words, so it was spending this cell's scarcest resource
                     saying it twice. */}
-                <CTableDataCell style={cellStyle(4, local, 132)}>
+                <CTableDataCell
+                  data-copy-field="edgeBandingSides"
+                  style={{ ...cellStyle(4, local, 132), ...copiedStyle('edgeBandingSides', i) }}
+                >
                   <div className="d-flex align-items-center gap-1">
                     <CantoPreview
                       sides={req.edgeBanding.sides}
@@ -838,7 +944,10 @@ const PieceRowsTable = ({
                     reads and writes everywhere else — the quick-entry line ("720×400×4 Etiqueta 1L2C
                     CS"), the CSV's Etiqueta column, `CS_CD_TO_BANDTYPE` — so the grid says what the
                     seller types. It is also half the width, which is width this row does not have. */}
-                <CTableDataCell style={cellStyle(5, local, 76)}>
+                <CTableDataCell
+                  data-copy-field="edgeBandingBandType"
+                  style={{ ...cellStyle(5, local, 76), ...copiedStyle('edgeBandingBandType', i) }}
+                >
                   <CButtonGroup size="sm" role="group" aria-label="Tipo de canto">
                     {BAND_TYPES.map((bt) => {
                       const active = bt.value === cantoBandType
@@ -886,9 +995,11 @@ const PieceRowsTable = ({
                     See TAPACANTO_COL_W for why this column is bounded rather than merely wide. The
                     extra room is paid for by the Prioridad column this table no longer has. */}
                 <CTableDataCell
+                  data-copy-field="edgeBandingProductId"
                   style={{
                     ...cellStyle(6, local, TAPACANTO_COL_W),
                     ...(bandingMissing ? { boxShadow: 'inset 0 0 0 2px var(--cui-danger)' } : {}),
+                    ...copiedStyle('edgeBandingProductId', i),
                   }}
                   title={
                     bandingMissing ? 'Selecciona el tapacanto para el canto definido' : undefined
@@ -932,7 +1043,11 @@ const PieceRowsTable = ({
                   />
                 </CTableDataCell>
                 <CTableDataCell
-                  style={cellStyle(SPECIAL_COL, local, SPECIAL_COL_W)}
+                  data-copy-field="specialEdges"
+                  style={{
+                    ...cellStyle(SPECIAL_COL, local, SPECIAL_COL_W),
+                    ...copiedStyle('specialEdges', i),
+                  }}
                   onFocus={() => setActiveCell({ row: local, col: SPECIAL_COL })}
                 >
                   <div style={{ width: SPECIAL_COL_W }}>

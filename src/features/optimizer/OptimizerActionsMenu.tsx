@@ -29,6 +29,8 @@ interface OptimizerActionsMenuProps {
   onImport?: () => void
   onExport?: () => void
   exportDisabled?: boolean
+  // The Excel template a seller hands a client to write a cut list in (only where quotes are made).
+  onDownloadTemplate?: () => void
   onClear?: () => void
   // Wording differs: the optimizer also drops the material groups, pre-orders only the pieces.
   clearsMaterials?: boolean
@@ -84,6 +86,7 @@ const OptimizerActionsMenu = ({
   onImport,
   onExport,
   exportDisabled,
+  onDownloadTemplate,
   onClear,
   clearsMaterials,
   onOptimize,
@@ -110,7 +113,7 @@ const OptimizerActionsMenu = ({
   container,
   className,
 }: OptimizerActionsMenuProps) => {
-  const hasPieces = !!(onFind || onImport || onExport || onClear)
+  const hasPieces = !!(onFind || onImport || onExport || onDownloadTemplate || onClear)
   const hasRun = !!onOptimize
   const hasView = !!(onToggleCollapseAll || onToggleFullscreen)
   const hasJob = !!(onNew || onOpenDrafts || onSaveDraft)
@@ -176,6 +179,17 @@ const OptimizerActionsMenu = ({
                   <Icon name="download" className="me-2" />
                   Exportar CSV
                   <Hint>{`${KEY.mod}+${KEY.shift}+S`}</Hint>
+                </CDropdownItem>
+              )}
+              {onDownloadTemplate && (
+                <CDropdownItem
+                  as="button"
+                  type="button"
+                  className="d-flex align-items-center"
+                  onClick={onDownloadTemplate}
+                >
+                  <Icon name="spreadsheet" className="me-2" />
+                  Plantilla Excel para clientes
                 </CDropdownItem>
               )}
               {onClear && (

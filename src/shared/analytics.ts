@@ -62,6 +62,13 @@ interface Events {
   // one and carried a reason.
   consumable_changed: { type: 'saw_blade' | 'scoring_blade' | 'glue'; early: boolean }
   consumable_change_undone: { type: 'saw_blade' | 'scoring_blade' | 'glue' }
+  // The wrong client corrected on a quote (while open) or an order (while confirmed).
+  client_changed: { record: 'preorder' | 'order' }
+  // The Excel template a seller hands a client, and the filled copy coming back into the import.
+  pieces_template_downloaded: undefined
+  pieces_spreadsheet_read: { rows: number }
+  // A cell of the despiece pasted (Ctrl+V or «Pegar») onto other rows.
+  pieces_cells_pasted: { rows: number }
 }
 
 type EventName = keyof Events

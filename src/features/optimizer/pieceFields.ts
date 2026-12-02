@@ -40,12 +40,17 @@ export const bandingLookup = (
 // an option the select cannot find renders as the placeholder — so the assigned one is appended when
 // missing. The label drops the catalogue's "TAPACANTO" prefix (the column already says it); the
 // value and the code, which is searchable as the sublabel, keep the product as it is.
+//
+// `inUse` are the tapes already chosen on other rows of the despiece: the ones of this band type the
+// list does not have go after it, marked «en uso», so a tape picked from the whole catalogue once is
+// one click away on the next row.
 export const tapacantoOptions = (
   eb: EdgeBandingForm,
   bandType: '' | BandType,
   boardEdgeBandings: EdgeBandingProduct[],
   edgeBandings: EdgeBandingProduct[],
   byId: Map<string, EdgeBandingProduct>,
+  inUse: string[] = [],
 ): SelectOption[] => {
   const scoped = boardEdgeBandings.filter((p) => !bandType || p.attributes.bandType === bandType)
   const pool = scoped.length ? scoped : edgeBandings
@@ -57,6 +62,16 @@ export const tapacantoOptions = (
       sublabel: p.code,
     })),
   ]
+  for (const id of inUse) {
+    const product = byId.get(id)
+    if (!product || options.some((o) => o.value === id)) continue
+    if (bandType && product.attributes.bandType !== bandType) continue
+    options.push({
+      value: id,
+      label: stripBandingPrefix(product.name),
+      sublabel: `${product.code} · en uso`,
+    })
+  }
   const assignedId = String(eb.productId)
   const assigned = assignedId ? byId.get(assignedId) : undefined
   if (assigned && !options.some((o) => o.value === assignedId)) {
