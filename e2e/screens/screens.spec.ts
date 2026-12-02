@@ -294,6 +294,21 @@ const SCENARIOS: Scenario[] = [
     setup: (api, page) => seedDespiece(api, page),
   },
   {
+    // A cell copied with Ctrl+C and two rows checked: its outline and «Pegar» in the selection bar.
+    name: 'optimizer-copiar-celda',
+    path: '/preorders/new',
+    roles: ['vendedor'],
+    ready: '.pieces-pane',
+    viewports: ['desktop'],
+    setup: (api, page) => seedDespiece(api, page),
+    act: async (page) => {
+      await page.locator('[data-copy-field="edgeBandingProductId"] button').first().focus()
+      await page.keyboard.press('Control+c')
+      await page.getByLabel('Seleccionar pieza 3').check()
+      await page.getByLabel('Seleccionar pieza 5').check()
+    },
+  },
+  {
     // The phone's way to correct a piece: tap it in the list, edit it in the sheet.
     name: 'optimizer-pieza',
     path: '/preorders/new',
@@ -470,6 +485,24 @@ const SCENARIOS: Scenario[] = [
     ready: '.surface',
     setup: stubPreorderDetail,
   },
+  {
+    // The quote's own client corrected: the same dialog, and the line next to the client.
+    name: 'preorder-cambiar-cliente',
+    path: '/preorders/123',
+    roles: ['vendedor'],
+    ready: '.surface',
+    setup: (api) => {
+      stubPreorderDetail(api)
+      api.list(/^\/clients/, [
+        client(),
+        client({ id: '2', firstName: 'Grace', lastName: 'Hopper' }),
+      ])
+    },
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Cambiar', exact: true }).click()
+      await modalSettled(page)
+    },
+  },
   ...partScenarios(
     'preorder-detail',
     '/preorders/123',
@@ -611,6 +644,26 @@ const SCENARIOS: Scenario[] = [
     { trabajo: 'work', cobro: 'billing', historial: 'history' },
     stubOrderDetail,
   ),
+  {
+    // Correcting the client of a confirmed order: the picker, the note and what it moves along.
+    name: 'order-cambiar-cliente',
+    path: '/orders/41',
+    roles: ['administrador'],
+    ready: '.surface',
+    setup: (api) => {
+      stubOrderDetail(api)
+      api.get('/orders/41', order({ status: 'confirmed' }))
+      api.list(/^\/clients/, [
+        client(),
+        client({ id: '2', firstName: 'Grace', lastName: 'Hopper' }),
+      ])
+    },
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Acciones' }).click()
+      await page.getByRole('button', { name: 'Cambiar cliente…' }).click()
+      await modalSettled(page)
+    },
+  },
   {
     // A transition that asks for its reason: `ConfirmDialog` with a field, full screen on a phone.
     name: 'order-cancelar',

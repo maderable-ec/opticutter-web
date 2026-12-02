@@ -54,6 +54,15 @@ export const useUpdatePreOrder = () => {
   })
 }
 
+export const useChangePreOrderClient = () => {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, clientId }: { id: number; clientId: number }) =>
+      preordersApi.changeClient(id, clientId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['preorders'] }),
+  })
+}
+
 export const useDeletePreOrder = () => {
   const qc = useQueryClient()
   return useMutation({

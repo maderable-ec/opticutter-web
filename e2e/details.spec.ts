@@ -1,5 +1,13 @@
 import type { MockApi } from './fixtures/api'
-import { branch, cuttingPlan, minutesAgo, order, preOrder, stockCheck } from './fixtures/data'
+import {
+  branch,
+  client,
+  cuttingPlan,
+  minutesAgo,
+  order,
+  preOrder,
+  stockCheck,
+} from './fixtures/data'
 import { stubOptimizer } from './fixtures/scenarios'
 import { expect, test } from './fixtures/test'
 
@@ -220,4 +228,91 @@ test('una orden despachada todavía recibe abonos, y la lista dice qué se pagó
   expect(sent?.postDataJSON()).toEqual({ transferAmount: 30, note: 'Transf. 4471' })
   await expect(ledger).toContainText('Crédito pagado')
   await expect(ledger.getByRole('button', { name: 'Registrar abono' })).toHaveCount(0)
+})
+
+// Business reads the tax-included price at the counter: both, side by side, at the order's rate.
+test('la orden muestra cada línea con y sin IVA, a la tasa que congeló', async ({
+  page,
+  api,
+  loginAs,
+}) => {
+  await loginAs(['administrador'])
+  stubOrder(api)
+
+  await page.goto('/orders/41')
+  const boards = page.locator('.summary-table').first()
+  await expect(boards.getByRole('columnheader', { name: 'P. unit. c/IVA' })).toBeVisible()
+  await expect(boards.getByRole('columnheader', { name: 'Total s/IVA' })).toBeVisible()
+  const meson = boards.getByRole('row', { name: /MELAMINA BLANCA 18MM/ })
+  await expect(meson).toContainText('60,00')
+  await expect(meson).toContainText('69,00')
+  await expect(page.getByText('Precios c/IVA al 15')).toBeVisible()
+})
+
+// The seller picked the wrong client when quoting. A quote corrects it while open; an order while
+// it is confirmed (before payment and the SIFAC invoice).
+const RIGHT_CLIENT = client({
+  id: '2',
+  firstName: 'Grace',
+  lastName: 'Hopper',
+  identifier: '0912345678',
+})
+
+test('una cotización abierta corrige su cliente sin tocar el enlace', async ({
+  page,
+  api,
+  loginAs,
+}) => {
+  await loginAs(['vendedor'], { user: { branchId: 1 } })
+  stubQuote(api)
+  api.list(/^\/clients/, [RIGHT_CLIENT])
+  api.patch('/preorders/123/client', preOrder({ client: RIGHT_CLIENT }))
+
+  await page.goto('/preorders/123')
+  await page.getByRole('button', { name: 'Cambiar', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Cambiar cliente' })
+  await expect(dialog).toContainText('El enlace de revisión sigue siendo el mismo')
+  await dialog.getByPlaceholder('Buscar por nombre o identificador…').fill('Grace')
+  await dialog.getByRole('button', { name: /Grace Hopper/ }).click()
+  await dialog.getByRole('button', { name: 'Cambiar cliente' }).click()
+
+  await expect(dialog).toBeHidden()
+  const [patch] = api.requests('PATCH', '/preorders/123/client')
+  expect(patch?.postDataJSON()).toEqual({ clientId: 2 })
+})
+
+test('una orden confirmada corrige su cliente desde el ⋮', async ({ page, api, loginAs }) => {
+  await loginAs(['administrador'])
+  stubOrder(api)
+  api.get('/orders/41', order({ status: 'confirmed', preorderId: 123, preorderCode: 'PRE-000123' }))
+  api.list(/^\/clients/, [RIGHT_CLIENT])
+  api.patch('/orders/41/client', order({ status: 'confirmed', client: RIGHT_CLIENT }))
+
+  await page.goto('/orders/41')
+  await page.getByRole('button', { name: 'Acciones' }).click()
+  await page.getByRole('button', { name: 'Cambiar cliente…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Cambiar cliente' })
+  await expect(dialog).toContainText('La cotización PRE-000123 también pasa al cliente nuevo')
+  await dialog.getByPlaceholder('Buscar por nombre o identificador…').fill('Grace')
+  await dialog.getByRole('button', { name: /Grace Hopper/ }).click()
+  await dialog.getByLabel('Motivo/nota (opcional)').fill('Se registró con la cédula del hijo')
+  await dialog.getByRole('button', { name: 'Cambiar cliente' }).click()
+
+  await expect(dialog).toBeHidden()
+  const [patch] = api.requests('PATCH', '/orders/41/client')
+  expect(patch?.postDataJSON()).toEqual({
+    clientId: 2,
+    note: 'Se registró con la cédula del hijo',
+  })
+})
+
+test('una orden en cola ya no ofrece cambiar el cliente', async ({ page, api, loginAs }) => {
+  await loginAs(['administrador'])
+  stubOrder(api)
+  api.get('/orders/41', order({ status: 'queued' }))
+
+  await page.goto('/orders/41')
+  await page.getByRole('button', { name: 'Acciones' }).click()
+  await expect(page.getByRole('button', { name: 'Cambiar sucursal…' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Cambiar cliente…' })).toHaveCount(0)
 })

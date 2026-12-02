@@ -115,6 +115,11 @@ export interface OrderLine {
   quantity: number
   unitPriceSnapshot: number
   lineTotal: number
+  // The two above with the tax rate the order froze, priced by the server (the web never recomputes
+  // money). Informative per line: the order's tax is rounded once on the subtotal, so these can
+  // drift a cent from the total. Absent from an API older than the field.
+  unitPriceWithTax?: number | null
+  lineTotalWithTax?: number | null
   avgEfficiency?: number
   totalAreaM2?: number
   halfBoard?: boolean
@@ -333,6 +338,13 @@ export interface UpdateStatusPayload {
 // --- Change branch (rebalancing before the workshop starts cutting) ---
 export interface ChangeBranchPayload {
   branchId: number
+  note?: string
+}
+
+// Correcting the client of a `confirmed` order (raised for the wrong one). The quote it came from
+// moves along on the server.
+export interface ChangeClientPayload {
+  clientId: number
   note?: string
 }
 

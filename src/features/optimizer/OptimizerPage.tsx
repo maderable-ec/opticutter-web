@@ -38,11 +38,13 @@ import {
 } from 'src/features/preorders/useServiceLines'
 import { fmtMoney } from 'src/features/review/format'
 import { downloadCsv, requirementsToCsv } from './piecesCsv'
+import { optimizerApi } from './optimizerApi'
 import { usePiecesEditor } from './usePiecesEditor'
 import { assemblyRowIssues } from './assemblyRows'
 import { useCollapsedGroups } from './useCollapsedGroups'
 import { usePiecesNavigation } from './usePiecesNavigation'
 import { useEditorShortcuts } from './useEditorShortcuts'
+import { usePasteCopiedCell } from './usePasteCopiedCell'
 import { useQuoteDraft } from './useQuoteDraft'
 import { useCreateQuote } from './useCreateQuote'
 import {
@@ -164,6 +166,7 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
   const { data: edgeBandings = [] } = useEdgeBandings()
   const optimize = useOptimize()
   const pieces = usePiecesEditor(materials, bootstrap?.requirements)
+  const pasteCopiedCell = usePasteCopiedCell(pieces)
   // Billed additional services (Costos step). Workspace state like the pieces: it has to survive
   // stepping between Costos and Cotización, land in the autosave, and ride in a saved draft.
   const services = useServiceLines(() => (bootstrap?.services ?? []).map(serviceLineFromApi))
@@ -811,6 +814,10 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
   useEditorShortcuts({
     onUndo: onPieces && pieces.canUndo ? pieces.undo : undefined,
     onDeleteSelection: onPieces && pieces.selected.size > 0 ? pieces.removeSelected : undefined,
+    onPasteCopied:
+      onPieces && pieces.copied && pieces.selected.size > 0
+        ? () => pasteCopiedCell(pieces.selected)
+        : undefined,
     onToggleCollapseAll: onPieces ? groups.toggleAll : undefined,
     onToggleFullscreen: canFullscreen ? toggle : undefined,
     onOptimize: onPlan && canRunOptimize && !optimize.isPending ? handleRun : undefined,
@@ -850,6 +857,17 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
 
   const handleExport = () =>
     downloadCsv('piezas.csv', requirementsToCsv(pieces.requirements, materials, boards))
+
+  // The client template (.xlsx): what a seller hands a client, who sends it back filled to go in
+  // through «Importar / Pegar». Not in «Diseñar»: the designer never deals with clients.
+  const handleDownloadTemplate = () => {
+    optimizerApi
+      .downloadPiecesTemplate()
+      .then(() => track('pieces_template_downloaded'))
+      .catch((error: Error) =>
+        addToast(apiErrorMessage(error, 'No se pudo descargar la plantilla.') ?? '', 'danger'),
+      )
+  }
 
   // What «Marcar como listo» waits for on a project: the plan a seller can quote as it stands. The
   // same walls as the Cotización step, since the seller's quote would hit them next. Down here, after
@@ -896,6 +914,7 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
             onImport={onPieces ? () => setShowImport(true) : undefined}
             onExport={onPieces ? handleExport : undefined}
             exportDisabled={!hasPieceData}
+            onDownloadTemplate={onPieces && !isProject ? handleDownloadTemplate : undefined}
             onClear={
               onPieces
                 ? () => {

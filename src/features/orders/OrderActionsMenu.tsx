@@ -32,6 +32,8 @@ interface OrderActionsMenuProps {
   // disabled entry repeating it would be the section's only content on most closed orders.
   onInvoice?: () => void
   onChangeBranch?: () => void
+  // Correcting the client: only while the order is `confirmed` (before payment and the invoice).
+  onChangeClient?: () => void
   // Priority attention. Omitted once the order is closed — prioritizing an order the workshop board
   // no longer lists means nothing, and the API refuses it.
   onTogglePriority?: () => void
@@ -50,11 +52,12 @@ const OrderActionsMenu = ({
   onExportPieces,
   onInvoice,
   onChangeBranch,
+  onChangeClient,
   onTogglePriority,
   isPriority = false,
 }: OrderActionsMenuProps) => {
   const hasDocs = !!(onOrderPdf || onExportPieces)
-  const hasManage = !!(onInvoice || onChangeBranch || onTogglePriority)
+  const hasManage = !!(onInvoice || onChangeBranch || onChangeClient || onTogglePriority)
 
   return (
     <CDropdown alignment="end" portal>
@@ -117,6 +120,17 @@ const OrderActionsMenu = ({
               >
                 <Icon name="branches" className="me-2" />
                 Cambiar sucursal…
+              </CDropdownItem>
+            )}
+            {onChangeClient && (
+              <CDropdownItem
+                as="button"
+                type="button"
+                className="d-flex align-items-center"
+                onClick={onChangeClient}
+              >
+                <Icon name="clients" className="me-2" />
+                Cambiar cliente…
               </CDropdownItem>
             )}
             {onTogglePriority && (

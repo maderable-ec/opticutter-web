@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import { PREVIEW_LIMIT } from 'src/shared/constants'
 import {
@@ -24,7 +24,17 @@ import type { BoardProduct } from 'src/features/products/types'
 import { normalizeText } from 'src/shared/utils/text'
 import { BANDTYPE_LABEL, materialLabel } from './optimizerForm'
 import type { MaterialForm, RequirementForm } from './optimizerForm'
-import { CSV_COLUMNS_HINT, looksLikeMissingMaterialColumn, parsePieces } from './piecesCsv'
+import {
+  CSV_COLUMNS_HINT,
+  looksLikeMissingMaterialColumn,
+  parsePieces,
+  rowsToTsv,
+} from './piecesCsv'
+import { optimizerApi } from './optimizerApi'
+import { apiErrorMessage } from 'src/shared/api/errors'
+import { track } from 'src/shared/analytics'
+import Spinner from 'src/shared/components/Spinner'
+import Icon from 'src/shared/icons/Icon'
 import {
   buildImport,
   resolveMaterialTargets,
@@ -35,6 +45,11 @@ import {
 import type { ImportTarget, MaterialMapping } from './piecesImport'
 import type { ModalContainer } from './types'
 import { Modal, ModalTitle } from 'src/shared/components/Modal'
+
+// An Excel workbook: read by the server (`POST /optimize/spreadsheet-rows`), which hands back its
+// rows; everything else (CSV, TSV, XML) is read here as text.
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+const isWorkbook = (file: File): boolean => file.type === XLSX_TYPE || /\.xlsx$/i.test(file.name)
 
 // Cap on the mapping rows we render: a CSV using the Material column as free text can produce
 // hundreds of distinct values, and each row carries a select with the whole board catalog.
@@ -66,6 +81,10 @@ const ImportPiecesModal = ({
 }: ImportPiecesModalProps) => {
   const [text, setText] = useState('')
   const [replace, setReplace] = useState(false)
+  // An .xlsx goes to the server to be read; meanwhile the picker is off and says so.
+  const [readingFile, setReadingFile] = useState(false)
+  const [fileError, setFileError] = useState<string | null>(null)
+  const fileId = useId()
   // Only the destinations the user picked by hand, keyed by normalized material text. Keying by
   // text (not by position) is what makes them survive keystrokes in the textarea.
   const [overrides, setOverrides] = useState<Record<string, ImportTarget>>({})
@@ -113,6 +132,7 @@ const ImportPiecesModal = ({
     setText('')
     setReplace(false)
     setOverrides({})
+    setFileError(null)
   }
 
   const close = () => {
@@ -122,11 +142,38 @@ const ImportPiecesModal = ({
 
   const handleFile = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
+    e.target.value = '' // allows re-selecting the same file
     if (!file) return
+    setFileError(null)
+    if (isWorkbook(file)) {
+      // The rows land in the box as tab-separated text, so the seller sees what was read and the
+      // same parser as a paste from Excel takes it from there.
+      setReadingFile(true)
+      optimizerApi
+        .readSpreadsheetRows(file)
+        .then(({ rows }) => {
+          setText(rowsToTsv(rows))
+          track('pieces_spreadsheet_read', { rows: rows.length })
+        })
+        .catch((error: Error) =>
+          setFileError(apiErrorMessage(error, 'No se pudo leer el archivo de Excel.')),
+        )
+        .finally(() => setReadingFile(false))
+      return
+    }
     const reader = new FileReader()
     reader.onload = () => setText(typeof reader.result === 'string' ? reader.result : '')
     reader.readAsText(file)
-    e.target.value = '' // allows re-selecting the same file
+  }
+
+  const downloadTemplate = () => {
+    setFileError(null)
+    optimizerApi
+      .downloadPiecesTemplate()
+      .then(() => track('pieces_template_downloaded'))
+      .catch((error: Error) =>
+        setFileError(apiErrorMessage(error, 'No se pudo descargar la plantilla.')),
+      )
   }
 
   const setTarget = (key: string, value: string) =>
@@ -153,10 +200,11 @@ const ImportPiecesModal = ({
       </CModalHeader>
       <CModalBody>
         <p className="text-body-secondary small mb-2">
-          Pega un rango copiado de Excel/Google Sheets o sube un archivo <strong>CSV o XML</strong>{' '}
-          del programa de corte. Columnas esperadas: <strong>{CSV_COLUMNS_HINT}</strong>. La{' '}
+          Pega un rango copiado de Excel/Google Sheets o sube un archivo: la{' '}
+          <strong>plantilla para clientes (.xlsx)</strong>, o un <strong>CSV o XML</strong> del
+          programa de corte, con las columnas <strong>{CSV_COLUMNS_HINT}</strong>. En esos, la{' '}
           <strong>Etiqueta</strong> se lee como canto cuando trae la notación del taller (
-          <code>1L CS</code>, <code>4L CD</code>, <code>NO</code>); el tapacanto se toma del tablero
+          <code>1L CS</code>, <code>4L CD</code>, <code>NO</code>). El tapacanto se toma del tablero
           del grupo.
         </p>
 
@@ -168,17 +216,43 @@ const ImportPiecesModal = ({
           className="mb-2 font-monospace"
         />
 
-        <div className="d-flex align-items-center gap-3 mb-3">
+        <div className="d-flex flex-wrap align-items-end gap-3 mb-3">
           <div>
-            <CFormLabel className="small mb-1 d-block">…o desde archivo</CFormLabel>
+            <CFormLabel htmlFor={fileId} className="small mb-1 d-block">
+              …o desde archivo
+            </CFormLabel>
             <input
+              id={fileId}
               type="file"
-              accept=".csv,.txt,.xml,text/csv,text/xml,application/xml"
+              accept={`.xlsx,.csv,.txt,.xml,${XLSX_TYPE},text/csv,text/xml,application/xml`}
               className="form-control form-control-sm"
               onChange={handleFile}
+              disabled={readingFile}
             />
           </div>
+          {readingFile && (
+            <span className="small text-body-secondary d-inline-flex align-items-center gap-2">
+              <Spinner size="sm" /> Leyendo el Excel…
+            </span>
+          )}
+          {/* The file a seller hands a client: they fill it and send it back, and it comes in
+              through the box above. */}
+          <CButton
+            color="link"
+            size="sm"
+            className="p-0 ms-auto"
+            type="button"
+            onClick={downloadTemplate}
+          >
+            <Icon name="spreadsheet" className="me-1" />
+            Descargar plantilla para clientes (.xlsx)
+          </CButton>
         </div>
+        {fileError && (
+          <CAlert color="danger" className="py-2 small">
+            {fileError}
+          </CAlert>
+        )}
 
         {missingColumn && (
           <CAlert color="danger" className="py-2 small">

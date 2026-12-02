@@ -211,6 +211,73 @@ const fillRows = (
   return { next, skipped }
 }
 
+// A cell copied with Ctrl+C, to paste onto any rows (Ctrl+V or «Pegar» in the selection bar): the
+// column and the whole row it came from, because the fill rules read the source row — a Canto
+// travels as its notation over the SOURCE's measures (`bandingFor`). `src` is that row object, which
+// is also how the grid finds the cell to outline: rows are replaced on every edit, so a source that
+// is edited or deleted just loses its outline, as Excel's marching ants do. The value stays copied.
+export interface CopiedCell {
+  field: FillableField
+  src: RequirementForm
+}
+
+// The columns a cell can be copied from: the structured ones, whose control is a select or buttons
+// (or tags) with no text to copy. The text columns keep the browser's own copy and paste. Their
+// names, for the toast and the selection bar.
+export const COPYABLE_FIELDS: Partial<Record<FillableField, string>> = {
+  edgeBandingSides: 'Canto',
+  edgeBandingBandType: 'Tipo de canto',
+  edgeBandingProductId: 'Tapacanto',
+  specialEdges: 'Cantos especiales',
+}
+
+// Pastes a copied cell onto `targets` (flat indices, any material), with the very rules of the fill
+// arrow and the drag handle (`applyField`). `skipped` counts the rows that could not take it (their
+// Canto and special edges would share a side); `noCanto`, the rows a Tapacanto was not written to
+// because they have no canto — their cell is disabled, and a product there would beat the board's
+// coordinated one the day they get a canto.
+export const pasteCopiedRows = (
+  rs: RequirementForm[],
+  copied: CopiedCell,
+  targets: Iterable<number>,
+): { next: RequirementForm[]; skipped: number; noCanto: number } => {
+  const inTarget = new Set(targets)
+  const noCanto =
+    copied.field === 'edgeBandingProductId'
+      ? [...inTarget].filter((i) => rs[i] !== undefined && !hasCanto(rs[i])).length
+      : 0
+  return { ...fillRows(rs, copied.src, -1, copied.field, (i) => inTarget.has(i)), noCanto }
+}
+
+// What a paste says about the rows it left alone; null when it reached them all.
+export const pasteNotice = (
+  field: FillableField,
+  skipped: number,
+  noCanto: number,
+): string | null => {
+  const parts: string[] = []
+  const skippedMessage = skippedFillMessage(field, skipped)
+  if (skippedMessage) parts.push(skippedMessage)
+  if (noCanto > 0) {
+    const pieces = noCanto === 1 ? '1 pieza' : `${noCanto} piezas`
+    parts.push(`${pieces} sin canto quedaron sin tapacanto`)
+  }
+  return parts.length ? parts.join('. ') : null
+}
+
+// A pasted value written into a text or measure column, as typed: a measure keeps the notation
+// (`withMeasure`), an Ens code joins its assembly (`withAssemblyCode`).
+const writePasted = (r: RequirementForm, field: PasteableField, raw: string): RequirementForm => {
+  const value = TEXT_FIELDS.has(field)
+    ? raw.trim()
+    : Number.isFinite(Number(raw.trim().replace(',', '.')))
+      ? Number(raw.trim().replace(',', '.'))
+      : raw.trim()
+  if (field === 'assemblyCode') return withAssemblyCode(r, String(value))
+  if (field === 'height' || field === 'width') return withMeasure(r, field, value)
+  return { ...r, [field]: value }
+}
+
 // Comparator for a sortable field. Blank numeric cells sink to the bottom; labels sort locale-aware.
 const compareBy = (a: RequirementForm, b: RequirementForm, field: SortField): number => {
   if (field === 'label') {
@@ -239,6 +306,8 @@ export const usePiecesEditor = (materials: MaterialForm[], initial?: Requirement
     ),
   )
   const [selected, setSelected] = useState<Set<number>>(() => new Set())
+  // The cell copied with Ctrl+C (see `CopiedCell`). Outlives the paste, like Excel's clipboard.
+  const [copied, setCopied] = useState<CopiedCell | null>(null)
   // Row index to focus after adding (consumed by the table and then cleared).
   const [focusRow, setFocusRow] = useState<number | null>(null)
   // Undo history stack. Stores snapshots before structural operations (not on every keystroke).
@@ -547,29 +616,39 @@ export const usePiecesEditor = (materials: MaterialForm[], initial?: Requirement
       const src = rs[startIndex]
       if (!src) return rs
       const result = [...rs]
-      const toValue = (s: string): string | number => {
-        if (TEXT_FIELDS.has(field)) return s.trim()
-        const n = Number(s.trim().replace(',', '.'))
-        return Number.isFinite(n) ? n : s.trim()
-      }
       rawValues.forEach((val, i) => {
         const target = startIndex + i
         const existing = result[target]
-        const write = (r: RequirementForm): RequirementForm =>
-          field === 'assemblyCode'
-            ? withAssemblyCode(r, String(toValue(val)))
-            : field === 'height' || field === 'width'
-              ? withMeasure(r, field, toValue(val))
-              : { ...r, [field]: toValue(val) }
         if (existing) {
-          result[target] = write(existing)
+          result[target] = writePasted(existing, field, val)
         } else {
-          result.push(write(cloneRequirement(src)))
+          result.push(writePasted(cloneRequirement(src), field, val))
         }
       })
       return clusterByMaterial(result)
     })
     setSelected(new Set())
+  }
+
+  // One pasted value written into `field` of every row in `targets` (the checked rows, any
+  // material). The selection stays, so the next column can be pasted onto the same rows.
+  const pasteIntoRows = (field: PasteableField, raw: string, targets: Iterable<number>) => {
+    const inTarget = new Set(targets)
+    applyWithHistory((rs) => rs.map((r, i) => (inTarget.has(i) ? writePasted(r, field, raw) : r)))
+  }
+
+  const copyCell = (flat: number, field: FillableField) => {
+    const src = requirements[flat]
+    if (src) setCopied({ field, src })
+  }
+  const clearCopied = useCallback(() => setCopied(null), [])
+
+  // Pastes the copied cell onto `targets`; the counts of `pasteCopiedRows`. Keeps the selection.
+  const pasteCopied = (targets: Iterable<number>): { skipped: number; noCanto: number } => {
+    if (!copied) return { skipped: 0, noCanto: 0 }
+    const { next, skipped, noCanto } = pasteCopiedRows(requirements, copied, targets)
+    applyWithHistory(() => next)
+    return { skipped, noCanto }
   }
 
   // Pastes complete rows starting at `startIndex`. Overwrites existing rows and appends the overflow.
@@ -636,7 +715,12 @@ export const usePiecesEditor = (materials: MaterialForm[], initial?: Requirement
     removePiecesOf,
     duplicateGroup,
     pasteIntoField,
+    pasteIntoRows,
     pasteRows,
+    copied,
+    copyCell,
+    clearCopied,
+    pasteCopied,
     undo,
     canUndo: history.length > 0,
     toggleSelect,

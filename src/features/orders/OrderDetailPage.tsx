@@ -19,13 +19,13 @@ import { useCurrentUser, useHasRole } from 'src/features/auth/useAuth'
 import { useActiveBranches } from 'src/features/branches/useBranches'
 import ActionBar from 'src/shared/components/ActionBar'
 import { useBack, useFromHere, useRecordLabel } from 'src/shared/hooks/useShellNav'
-import { MASK } from 'src/shared/analytics'
+import { MASK, track } from 'src/shared/analytics'
 import StatusHistoryTable from 'src/shared/components/StatusHistoryTable'
 import CutListCards from 'src/shared/components/CutListCards'
 import Segments, { segmentClass, useSegmentParam } from 'src/shared/components/Segments'
 import PricingBlock from 'src/shared/components/PricingBlock'
 import ReferenceNote from 'src/shared/components/ReferenceNote'
-import { clientName, fmtDateTime, fmtFileSize, fmtMoney } from 'src/shared/utils/format'
+import { clientName, fmtDateTime, fmtFileSize, fmtMoney, fmtPercent } from 'src/shared/utils/format'
 import type { PricingData } from 'src/features/optimizer/types'
 import OrderStatusBadge from './OrderStatusBadge'
 import OrderStatusStrip from './OrderStatusStrip'
@@ -50,6 +50,7 @@ import {
   useAssociateInvoice,
   useAttachments,
   useChangeOrderBranch,
+  useChangeOrderClient,
   useSetOrderPriority,
   useCuttingPlan,
   useOrder,
@@ -62,6 +63,7 @@ import LoadingBlock from 'src/shared/components/LoadingBlock'
 import { ErrorState } from 'src/shared/components/QueryState'
 import Spinner from 'src/shared/components/Spinner'
 import { Modal, ModalTitle } from 'src/shared/components/Modal'
+import ChangeClientModal from 'src/features/clients/ChangeClientModal'
 import ConfirmDialog from 'src/shared/components/ConfirmDialog'
 import type { ConfirmTone } from 'src/shared/components/ConfirmDialog'
 
@@ -130,6 +132,7 @@ const OrderDetailPage = () => {
   const voidPayment = useVoidPayment()
   const associateInvoice = useAssociateInvoice()
   const changeBranch = useChangeOrderBranch()
+  const changeClient = useChangeOrderClient()
   const setPriority = useSetOrderPriority()
   const { data: activeBranches = [] } = useActiveBranches()
   // Only for the summary row's count; the dialog owns the upload and delete mutations. React Query
@@ -168,6 +171,7 @@ const OrderDetailPage = () => {
   const [invoiceModal, setInvoiceModal] = useState(false)
   const [invoiceId, setInvoiceId] = useState('')
   const [branchModal, setBranchModal] = useState(false)
+  const [clientModal, setClientModal] = useState(false)
   const [targetBranchId, setTargetBranchId] = useState('')
   const [branchNote, setBranchNote] = useState('')
   const [priorityModal, setPriorityModal] = useState(false)
@@ -390,6 +394,22 @@ const OrderDetailPage = () => {
   const primary = transitions.find((t) => !t.destructive)
   const secondary = transitions.filter((t) => t !== primary)
   const canChangeBranch = canManage && (order.status === 'confirmed' || order.status === 'queued')
+  // Only before payment: from the queue on, the sale is invoiced in SIFAC under its client.
+  const canChangeClient = canManage && order.status === 'confirmed'
+  const openClientModal = () => {
+    changeClient.reset()
+    setClientModal(true)
+  }
+  const confirmClientChange = (client: { id: string }, note: string) =>
+    changeClient.mutate(
+      { id: orderId, data: { clientId: Number(client.id), note: note || undefined } },
+      {
+        onSuccess: () => {
+          setClientModal(false)
+          track('client_changed', { record: 'order' })
+        },
+      },
+    )
   // Prioritizing a closed order means nothing (the board doesn't list it) — the API refuses it too.
   const canPrioritize = canManage && !['finished', 'dispatched', 'cancelled'].includes(order.status)
   const isPriority = !!order.isPriority
@@ -542,6 +562,7 @@ const OrderDetailPage = () => {
               canManage && !order.externalInvoiceId ? () => setInvoiceModal(true) : undefined
             }
             onChangeBranch={canChangeBranch ? openBranchModal : undefined}
+            onChangeClient={canChangeClient ? openClientModal : undefined}
             onTogglePriority={canPrioritize ? openPriorityModal : undefined}
             isPriority={isPriority}
           />
@@ -669,6 +690,13 @@ const OrderDetailPage = () => {
               <div className="eyebrow mb-2 mt-3">Tapacantos</div>
               <OrderBandingTable lines={bandingLines} />
             </>
+          )}
+          {/* The rate this order froze, not today's: a later change of the setting never moves a
+              confirmed sale. */}
+          {(boardLines.length > 0 || bandingLines.length > 0) && order.taxRate != null && (
+            <div className="small text-body-secondary mt-2">
+              Precios c/IVA al {fmtPercent(order.taxRate * 100, 0)}, la tasa de esta orden.
+            </div>
           )}
 
           {/* The work billed besides the material — perforación, armado, bisagras. The lines have
@@ -1237,6 +1265,23 @@ const OrderDetailPage = () => {
           </CButton>
         </CModalFooter>
       </Modal>
+
+      <ChangeClientModal
+        visible={clientModal}
+        onClose={() => setClientModal(false)}
+        current={order.client}
+        onConfirm={confirmClientChange}
+        pending={changeClient.isPending}
+        error={changeClient.error}
+        requirePhone
+        withNote
+        hint={
+          order.preorderId
+            ? `La cotización ${order.preorderCode ?? ''} también pasa al cliente nuevo. Los ` +
+              'documentos se imprimen con el cliente nuevo.'
+            : 'Los documentos se imprimen con el cliente nuevo.'
+        }
+      />
 
       {/* Priority attention — sales' exception to the workshop's FIFO */}
       <Modal visible={priorityModal} onClose={closePriorityModal} fullscreen="md">

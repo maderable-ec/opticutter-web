@@ -31,6 +31,7 @@ import {
   CircleX,
   ClipboardCheck,
   ClipboardList,
+  ClipboardPaste,
   Clock,
   Compass,
   Copy,
@@ -44,6 +45,7 @@ import {
   EyeOff,
   FilePenLine,
   FilePlus,
+  FileSpreadsheet,
   FileText,
   Focus,
   FolderArchive,
@@ -219,6 +221,8 @@ export const ICONS = {
   addClient: UserPlus,
   edit: Pencil,
   copy: Copy,
+  // Pasting a copied cell of the despiece onto the checked rows.
+  paste: ClipboardPaste,
   // «+ capa»: another layer of an assembly (the ensamble rule).
   addLayer: LayersPlus,
   delete: Trash2,
@@ -228,6 +232,8 @@ export const ICONS = {
   reopenProject: FolderPen,
   archiveProject: FolderArchive,
   download: Download,
+  // The Excel template a seller hands a client to write a cut list in.
+  spreadsheet: FileSpreadsheet,
   upload: Upload,
   link: Link,
   external: ExternalLink,
