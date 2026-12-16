@@ -40,6 +40,7 @@ import {
   usePreOrder,
   usePreOrderReviewLinkInfo,
   useUpdatePreOrder,
+  useChangePreOrderBranch,
   useChangePreOrderClient,
 } from './usePreOrders'
 import { useCallback, useMemo, useRef, useState } from 'react'
@@ -97,6 +98,7 @@ import { bandingLookup } from 'src/features/optimizer/pieceFields'
 import { assemblyRowIssues } from 'src/features/optimizer/assemblyRows'
 import AssemblyIssuesAlert from 'src/features/optimizer/AssemblyIssuesAlert'
 import { Modal, ModalTitle } from 'src/shared/components/Modal'
+import ChangeBranchModal from 'src/features/branches/ChangeBranchModal'
 import ChangeClientModal from 'src/features/clients/ChangeClientModal'
 import { useToastStore } from 'src/shared/store/toastStore'
 
@@ -325,6 +327,7 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
   // The wrong client picked when the quote was created. Saved at once with its own PATCH: it is not
   // a pending edit of «Actualizar cotización», and it touches neither the plan nor the review link.
   const [showClient, setShowClient] = useState(false)
+  const [showBranch, setShowBranch] = useState(false)
 
   // The despiece panel lives in a search param, not in component state: `AppContent` keys its
   // ErrorBoundary on `location.pathname`, so a sub-route would remount this page and destroy the
@@ -413,6 +416,7 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
   const serviceCatalog = servicesCatalog?.items ?? []
   const updatePreOrder = useUpdatePreOrder()
   const changeClient = useChangePreOrderClient()
+  const changeBranch = useChangePreOrderBranch()
   const addToast = useToastStore((st) => st.addToast)
   const deletePreOrder = useDeletePreOrder()
   const createReviewLink = useCreatePreOrderReviewLink()
@@ -705,6 +709,23 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
       },
     )
 
+  // Same shape as the client: the quote was raised in the wrong branch.
+  const openBranch = () => {
+    changeBranch.reset()
+    setShowBranch(true)
+  }
+  const confirmBranch = (branchId: number) =>
+    changeBranch.mutate(
+      { id: preOrder.id, branchId },
+      {
+        onSuccess: () => {
+          setShowBranch(false)
+          track('branch_changed', { record: 'preorder' })
+          addToast('Sucursal cambiada', 'success')
+        },
+      },
+    )
+
   const openReference = () => {
     setReferenceDraft(notes)
     setShowReference(true)
@@ -753,6 +774,8 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
                   color="link"
                   size="sm"
                   className="p-0 ms-2 align-baseline text-nowrap"
+                  // Two «Cambiar» share this line (client and branch): the name says which.
+                  aria-label="Cambiar cliente"
                   onClick={openClient}
                 >
                   Cambiar
@@ -763,6 +786,17 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
               <span>
                 {preOrder.branch.name}
                 {preOrder.branch.code && ` (${preOrder.branch.code})`}
+                {canEdit && (
+                  <CButton
+                    color="link"
+                    size="sm"
+                    className="p-0 ms-2 align-baseline text-nowrap"
+                    aria-label="Cambiar sucursal"
+                    onClick={openBranch}
+                  >
+                    Cambiar
+                  </CButton>
+                )}
               </span>
             )}
             {preOrder.source && <span className="d-none d-md-inline">{preOrder.source}</span>}
@@ -1162,6 +1196,21 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
             ? 'Se guarda de inmediato. El plan y los precios no cambian.'
             : 'Se guarda de inmediato. El enlace de revisión sigue siendo el mismo y mostrará el ' +
               'cliente nuevo; el plan y los precios no cambian.'
+        }
+      />
+
+      <ChangeBranchModal
+        visible={showBranch}
+        onClose={() => setShowBranch(false)}
+        currentBranchId={preOrder.branch.id}
+        onConfirm={confirmBranch}
+        pending={changeBranch.isPending}
+        error={changeBranch.error}
+        hint={
+          preOrder.status === 'draft'
+            ? 'Se guarda de inmediato. El plan y los precios no cambian.'
+            : 'Se guarda de inmediato. El enlace de revisión sigue siendo el mismo y, si el ' +
+              'cliente confirma, la orden nace en la sucursal nueva.'
         }
       />
 

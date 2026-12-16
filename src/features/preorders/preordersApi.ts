@@ -46,6 +46,10 @@ export const preordersApi = {
   // review link stays and shows the new client.
   changeClient: (id: number, clientId: number) =>
     httpClient.patch<PreOrder>(`${BASE}/${id}/client`, { clientId }),
+  // Corrects the branch of an open quote (raised in the wrong one). Same shape: the status and the
+  // review link stay, and the order a confirm creates is born in the new branch.
+  changeBranch: (id: number, branchId: number) =>
+    httpClient.patch<PreOrder>(`${BASE}/${id}/branch`, { branchId }),
   remove: (id: number) => httpClient.delete<null>(`${BASE}/${id}`),
   // Answers with the SUMMARY, not the detail: the endpoint deliberately skips the recompute so the
   // wait lands on the destination page (which has a loading state) instead of on the button.

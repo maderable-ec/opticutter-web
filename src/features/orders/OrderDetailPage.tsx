@@ -5,7 +5,6 @@ import {
   CButton,
   CFormInput,
   CFormLabel,
-  CFormSelect,
   CFormTextarea,
   CModalBody,
   CModalFooter,
@@ -16,7 +15,6 @@ import {
 import Icon from 'src/shared/icons/Icon'
 
 import { useCurrentUser, useHasRole } from 'src/features/auth/useAuth'
-import { useActiveBranches } from 'src/features/branches/useBranches'
 import ActionBar from 'src/shared/components/ActionBar'
 import { useBack, useFromHere, useRecordLabel } from 'src/shared/hooks/useShellNav'
 import { MASK, track } from 'src/shared/analytics'
@@ -63,6 +61,7 @@ import LoadingBlock from 'src/shared/components/LoadingBlock'
 import { ErrorState } from 'src/shared/components/QueryState'
 import Spinner from 'src/shared/components/Spinner'
 import { Modal, ModalTitle } from 'src/shared/components/Modal'
+import ChangeBranchModal from 'src/features/branches/ChangeBranchModal'
 import ChangeClientModal from 'src/features/clients/ChangeClientModal'
 import ConfirmDialog from 'src/shared/components/ConfirmDialog'
 import type { ConfirmTone } from 'src/shared/components/ConfirmDialog'
@@ -134,7 +133,6 @@ const OrderDetailPage = () => {
   const changeBranch = useChangeOrderBranch()
   const changeClient = useChangeOrderClient()
   const setPriority = useSetOrderPriority()
-  const { data: activeBranches = [] } = useActiveBranches()
   // Only for the summary row's count; the dialog owns the upload and delete mutations. React Query
   // serves both from the same `['orders', id, 'attachments']` entry.
   const attachments = useAttachments(id)
@@ -172,8 +170,6 @@ const OrderDetailPage = () => {
   const [invoiceId, setInvoiceId] = useState('')
   const [branchModal, setBranchModal] = useState(false)
   const [clientModal, setClientModal] = useState(false)
-  const [targetBranchId, setTargetBranchId] = useState('')
-  const [branchNote, setBranchNote] = useState('')
   const [priorityModal, setPriorityModal] = useState(false)
   const [priorityNote, setPriorityNote] = useState('')
   // The credit's own dialog: registering a payment, or dispatching (which collects on the way).
@@ -326,8 +322,6 @@ const OrderDetailPage = () => {
   }
 
   const openBranchModal = () => {
-    setTargetBranchId('')
-    setBranchNote('')
     changeBranch.reset()
     setBranchModal(true)
   }
@@ -335,10 +329,10 @@ const OrderDetailPage = () => {
     setBranchModal(false)
     changeBranch.reset()
   }
-  const confirmBranchChange = () => {
-    if (!id || !targetBranchId) return
+  const confirmBranchChange = (branchId: number, note: string) => {
+    if (!id) return
     changeBranch.mutate(
-      { id, data: { branchId: Number(targetBranchId), note: branchNote || undefined } },
+      { id, data: { branchId, note: note || undefined } },
       { onSuccess: closeBranchModal },
     )
   }
@@ -413,7 +407,6 @@ const OrderDetailPage = () => {
   // Prioritizing a closed order means nothing (the board doesn't list it) — the API refuses it too.
   const canPrioritize = canManage && !['finished', 'dispatched', 'cancelled'].includes(order.status)
   const isPriority = !!order.isPriority
-  const branchOptions = activeBranches.filter((b) => b.id !== order.branch.id)
   const locked = attachmentsLocked(order.status)
 
   const plan = cuttingPlan.data
@@ -1223,48 +1216,16 @@ const OrderDetailPage = () => {
         </CModalFooter>
       </Modal>
 
-      {/* Change branch modal — rebalancing before the workshop starts cutting */}
-      <Modal visible={branchModal} onClose={closeBranchModal} fullscreen="md">
-        <CModalHeader>
-          <ModalTitle>Cambiar sucursal</ModalTitle>
-        </CModalHeader>
-        <CModalBody>
-          <CFormLabel>Sucursal destino</CFormLabel>
-          <CFormSelect value={targetBranchId} onChange={(e) => setTargetBranchId(e.target.value)}>
-            <option value="">— Seleccionar sucursal —</option>
-            {branchOptions.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name} ({b.code})
-              </option>
-            ))}
-          </CFormSelect>
-          <CFormLabel className="mt-3">Motivo/nota (opcional)</CFormLabel>
-          <CFormTextarea
-            rows={2}
-            maxLength={512}
-            value={branchNote}
-            onChange={(e) => setBranchNote(e.target.value)}
-            placeholder="Motivo o comentario…"
-          />
-          {changeBranch.error && (
-            <div className="text-danger small mt-2">
-              {changeBranch.error.message || 'No se pudo cambiar la sucursal.'}
-            </div>
-          )}
-        </CModalBody>
-        <CModalFooter>
-          <CButton color="secondary" variant="outline" onClick={closeBranchModal}>
-            Cancelar
-          </CButton>
-          <CButton
-            color="primary"
-            onClick={confirmBranchChange}
-            disabled={!targetBranchId || changeBranch.isPending}
-          >
-            {changeBranch.isPending ? <Spinner size="sm" /> : 'Mover'}
-          </CButton>
-        </CModalFooter>
-      </Modal>
+      {/* Change branch — rebalancing before the workshop starts cutting */}
+      <ChangeBranchModal
+        visible={branchModal}
+        onClose={closeBranchModal}
+        currentBranchId={order.branch.id}
+        onConfirm={confirmBranchChange}
+        pending={changeBranch.isPending}
+        error={changeBranch.error}
+        withNote
+      />
 
       <ChangeClientModal
         visible={clientModal}

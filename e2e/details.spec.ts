@@ -1,3 +1,4 @@
+import type { BranchRef } from 'src/features/branches/types'
 import type { MockApi } from './fixtures/api'
 import {
   branch,
@@ -269,7 +270,7 @@ test('una cotización abierta corrige su cliente sin tocar el enlace', async ({
   api.patch('/preorders/123/client', preOrder({ client: RIGHT_CLIENT }))
 
   await page.goto('/preorders/123')
-  await page.getByRole('button', { name: 'Cambiar', exact: true }).click()
+  await page.getByRole('button', { name: 'Cambiar cliente' }).click()
   const dialog = page.getByRole('dialog', { name: 'Cambiar cliente' })
   await expect(dialog).toContainText('El enlace de revisión sigue siendo el mismo')
   await dialog.getByPlaceholder('Buscar por nombre o identificador…').fill('Grace')
@@ -279,6 +280,34 @@ test('una cotización abierta corrige su cliente sin tocar el enlace', async ({
   await expect(dialog).toBeHidden()
   const [patch] = api.requests('PATCH', '/preorders/123/client')
   expect(patch?.postDataJSON()).toEqual({ clientId: 2 })
+})
+
+test('una cotización abierta corrige su sucursal sin tocar el enlace', async ({
+  page,
+  api,
+  loginAs,
+}) => {
+  await loginAs(['vendedor'], { user: { branchId: 1 } })
+  stubQuote(api)
+  api.list('/branches/', [branch(), branch({ id: 2, code: 'NTE', name: 'Norte' })])
+  api.patch(
+    '/preorders/123/branch',
+    preOrder({ branch: { id: 2, code: 'NTE', name: 'Norte' } as BranchRef }),
+  )
+
+  await page.goto('/preorders/123')
+  await page.getByRole('button', { name: 'Cambiar sucursal' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Cambiar sucursal' })
+  await expect(dialog).toContainText('la orden nace en la sucursal nueva')
+  // The quote's own branch is not offered, and the quote's dialog asks for no note.
+  await expect(dialog.getByRole('option', { name: 'Matriz (MTZ)' })).toHaveCount(0)
+  await expect(dialog.getByLabel('Motivo/nota (opcional)')).toHaveCount(0)
+  await dialog.getByLabel('Sucursal destino').selectOption({ label: 'Norte (NTE)' })
+  await dialog.getByRole('button', { name: 'Mover' }).click()
+
+  await expect(dialog).toBeHidden()
+  const [patch] = api.requests('PATCH', '/preorders/123/branch')
+  expect(patch?.postDataJSON()).toEqual({ branchId: 2 })
 })
 
 test('una orden confirmada corrige su cliente desde el ⋮', async ({ page, api, loginAs }) => {
