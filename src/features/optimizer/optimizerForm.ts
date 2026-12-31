@@ -1,5 +1,6 @@
 import type { BoardProduct, EdgeBandingProduct } from 'src/features/products/types'
-import { WORKSHOP_CODES, hasWorkshopCodes } from 'src/shared/utils/workshopCodes'
+import type { AdditionalService } from 'src/features/services/types'
+import { hasWorkshopCodes } from 'src/shared/utils/workshopCodes'
 import {
   OTHER_PAIR,
   longSides,
@@ -12,9 +13,11 @@ import type {
   InlineMaterialInput,
   MaterialInput,
   MaterialSourceKind,
+  PieceWorkInput,
   PoolFillOrder,
   RequirementInput,
 } from './types'
+import { rowWorks, type OldWorkField } from './readWork'
 
 // --- Form model (during editing; numbers may be '' while the user is typing) ---
 
@@ -91,6 +94,15 @@ export interface SpecialEdgeForm {
   productId: string
 }
 
+// One work of the shop on a piece (the «Taller» column), as typed. `serviceId` is '' while the text
+// says which service it is (`readWork`): it is set when the seller picked one by hand for a text no
+// rule reads, or by an earlier save, and `units` counts only then.
+export interface PieceWorkForm {
+  text: string
+  serviceId: string
+  units: number
+}
+
 export interface RequirementForm {
   materialUid: string
   height: number | string
@@ -106,9 +118,12 @@ export interface RequirementForm {
   // Cantos especiales, at most one per side. Read with `?? []`: an autosave, a draft or a pre-order
   // from before the column existed comes back without the key.
   specialEdges: SpecialEdgeForm[]
-  // Workshop codes (abisagrado / ranurado / ensamble / división); '' = no such work. Required here so every
-  // place that builds a row has to say so, but read with `?? ''` anyway: an autosave or a draft saved
-  // before the columns existed comes back without the keys.
+  // The shop's work on the piece. Read with `?? []`: a row from before it was a list has none, and
+  // carries the codes below instead.
+  work: PieceWorkForm[]
+  // Workshop codes; '' = no such work. Only `assemblyCode` is still written: the other three are how a
+  // quote or an autosave from before `work` comes back, and `buildPayload` moves them there once the
+  // catalog reads them. Read with `?? ''`: an older row comes back without the keys.
   hingingCode: string
   groovingCode: string
   assemblyCode: string
@@ -247,6 +262,7 @@ export const emptyRequirement = (materialUid = ''): RequirementForm => ({
   hardEdgeCut: true,
   edgeBanding: emptyEdgeBanding(),
   specialEdges: [],
+  work: [],
   hingingCode: '',
   groovingCode: '',
   assemblyCode: '',
@@ -325,6 +341,7 @@ export const isRequirementEmpty = (r: RequirementForm): boolean =>
   !r.label.trim() &&
   !hasEdgeBanding(r.edgeBanding) &&
   !r.specialEdges?.length &&
+  !r.work?.length &&
   !hasWorkshopCodes(r)
 
 // Deep clone of a piece (edgeBanding.sides is an object) used when duplicating rows.
@@ -336,6 +353,7 @@ export const cloneRequirement = (r: RequirementForm): RequirementForm => ({
     bandType: r.edgeBanding.bandType ?? '',
   },
   specialEdges: (r.specialEdges ?? []).map((e) => ({ ...e })),
+  work: (r.work ?? []).map((w) => ({ ...w })),
 })
 
 export interface PiecesSummary {
@@ -509,6 +527,9 @@ const offcutInput = (o: OffcutForm, key: string, poolKey?: string): InlineMateri
 export const buildPayload = (
   materials: MaterialForm[],
   requirements: RequirementForm[],
+  // The catalog that reads the works (`readWork`). Without it (not loaded, a designer's project, the
+  // saved quote's page) every work travels as it is stored.
+  services: AdditionalService[] = [],
 ): BuiltPayload => {
   const validMaterials = materials.filter(isMaterialValid)
   const validUids = validMaterialUids(materials)
@@ -572,11 +593,19 @@ export const buildPayload = (
     const specialEdges = sortBySide(r.specialEdges ?? [])
       .map((e) => ({ side: e.side, productId: Number(e.productId) }))
       .filter((e) => e.productId > 0)
-    // Only the codes typed in: a blank one is "no such work", and the API reads a missing key the
-    // same way.
-    const codes = Object.fromEntries(
-      WORKSHOP_CODES.map(({ field }) => [field, (r[field] ?? '').trim()]).filter(([, v]) => v),
-    ) as Pick<RequirementInput, 'hingingCode' | 'groovingCode' | 'assemblyCode' | 'divisionCode'>
+    // Only what the piece has: a missing key is "no such work". An old code the catalog reads leaves
+    // its field for the list, where it bills; one it does not stays where the order printed it.
+    const works = rowWorks(r, services)
+    const moved = works.filter((w) => typeof w.key === 'number' || w.serviceId)
+    const work: PieceWorkInput[] = moved.map((w) => ({
+      text: w.text,
+      ...(w.serviceId ? { serviceId: Number(w.serviceId) } : {}),
+      ...(w.units !== 1 ? { units: w.units } : {}),
+    }))
+    const kept: Pick<RequirementInput, OldWorkField> = Object.fromEntries(
+      works.filter((w) => !moved.includes(w)).map((w) => [w.key, w.text]),
+    )
+    const assemblyCode = (r.assemblyCode ?? '').trim()
     return {
       materialKey: canonicalKey.get(r.materialUid) ?? r.materialUid,
       height: Number(r.height),
@@ -595,10 +624,12 @@ export const buildPayload = (
       ...(r.hardEdgeCut === false ? { hardEdgeCut: false } : {}),
       ...(edgeBanding ? { edgeBanding } : {}),
       ...(specialEdges.length ? { specialEdges } : {}),
-      ...codes,
+      ...(work.length ? { work } : {}),
+      ...kept,
+      ...(assemblyCode ? { assemblyCode } : {}),
       // Only on a layer of an assembly: off is the API's default, so every other piece ships — and
       // signs the staleness check — exactly as it did before the column existed.
-      ...(r.assemblyAllowance && codes.assemblyCode ? { assemblyAllowance: true } : {}),
+      ...(r.assemblyAllowance && assemblyCode ? { assemblyAllowance: true } : {}),
     }
   })
 

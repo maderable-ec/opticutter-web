@@ -222,11 +222,17 @@
     width: 100px;
   }
 
+  // Under the whole line: inside the service's column it pushed that column's fields off the rest.
+  &__note {
+    flex: 1 0 100%;
+  }
+
   @media (max-width: 767.98px) {
     display: grid;
     grid-template-areas:
       'service service remove'
-      'qty price total';
+      'qty price total'
+      'note note note';
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
     padding-bottom: 0.75rem;
     border-bottom: var(--cui-border-width) var(--cui-border-style) var(--cui-border-color);
@@ -256,7 +262,19 @@
       grid-area: remove;
       align-self: end;
     }
+
+    &__note {
+      grid-area: note;
+    }
   }
+}
+
+// A value of the line that is not typed: as tall as the small input it stands in for.
+.service-line__fixed {
+  display: flex;
+  align-items: center;
+  min-height: calc(1.5em + 0.5rem + 2px);
+  font-size: var(--mb-text-sm);
 }
 
 // A cut list read on a phone (`CutListCards`): a card per piece under its material. Divided rows

@@ -36,11 +36,14 @@ import {
   serviceLineFromApi,
   useServiceLines,
 } from 'src/features/preorders/useServiceLines'
+import { unbilledWorks, withPieces } from 'src/features/preorders/pieceServiceLines'
+import { useServiceCatalog } from 'src/features/services/useServices'
 import { fmtMoney } from 'src/features/review/format'
 import { downloadCsv, requirementsToCsv } from './piecesCsv'
 import { optimizerApi } from './optimizerApi'
 import { usePiecesEditor } from './usePiecesEditor'
 import { assemblyRowIssues } from './assemblyRows'
+import { piecesMissingWorkSide } from './pieceWork'
 import { useCollapsedGroups } from './useCollapsedGroups'
 import { usePiecesNavigation } from './usePiecesNavigation'
 import { useEditorShortcuts } from './useEditorShortcuts'
@@ -48,7 +51,9 @@ import { usePasteCopiedCell } from './usePasteCopiedCell'
 import { useQuoteDraft } from './useQuoteDraft'
 import { useCreateQuote } from './useCreateQuote'
 import {
+  MISSING_SIDE_REASON,
   assemblyReason,
+  codesOf,
   signatureOf,
   unplacedReason,
   useOptimizerWizard,
@@ -169,7 +174,9 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
   const pasteCopiedCell = usePasteCopiedCell(pieces)
   // Billed additional services (Costos step). Workspace state like the pieces: it has to survive
   // stepping between Costos and Cotización, land in the autosave, and ride in a saved draft.
+  // What is stored is what the seller typed; the lines the pieces carry are counted below (`billed`).
   const services = useServiceLines(() => (bootstrap?.services ?? []).map(serviceLineFromApi))
+  const serviceCatalog = useServiceCatalog()
   // Client, branch and reference of the Cotización step. Workspace state for the same reason the
   // services are: only the active step is mounted, so holding it inside `QuoteStep` meant one
   // "Atrás" emptied the form.
@@ -239,12 +246,20 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
   // Memoized because it also feeds the staleness signature, and it used to be rebuilt on every
   // render — including every keystroke in the pieces grid.
   const built = useMemo(
-    () => buildPayload(materials, pieces.requirements),
-    [materials, pieces.requirements],
+    () => buildPayload(materials, pieces.requirements, serviceCatalog),
+    [materials, pieces.requirements, serviceCatalog],
+  )
+  const billed = useMemo(
+    () => (isProject ? services : withPieces(services, built.requirements, serviceCatalog)),
+    [isProject, services, built.requirements, serviceCatalog],
   )
   const canOptimize = built.validCount > 0
   // Pieces with banding sides but no tapacanto: fine to optimize (geometry), but block quoting.
   const missingBanding = piecesMissingBandingProduct(pieces.requirements)
+  const missingSide = useMemo(
+    () => piecesMissingWorkSide(pieces.requirements),
+    [pieces.requirements],
+  )
   // Assemblies whose layers disagree: fine to optimize (each layer grows from its own size), but
   // the API refuses to save them, so they block quoting like a missing tapacanto.
   const assemblyIssues = useMemo(
@@ -277,6 +292,11 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
   // run has not earned.
   const [resultSignature, setResultSignature] = useState<string | null>(null)
   const isStale = hasResult && resultSignature !== signature
+  // The workshop codes the diagram on screen prints, against the ones on the pieces now. Not part of
+  // `isStale`: the plan and its prices still stand, only what is written on the pieces does not.
+  const codes = useMemo(() => codesOf(built.requirements), [built])
+  const [resultCodes, setResultCodes] = useState<string | null>(null)
+  const isRelabelled = hasResult && resultCodes !== codes
   // Set on SETTLE, and read only by the auto-run effect: a run that failed must not be retried
   // forever just because it left the result stale. Separate from the above because "we tried this"
   // and "this is what we are showing" stop being the same thing as soon as a run can fail.
@@ -292,10 +312,12 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
     canQuote:
       hasResult &&
       missingBanding.length === 0 &&
+      missingSide.length === 0 &&
       unplacedCount === 0 &&
       assemblyIssues.length === 0,
     unplacedCount,
     assemblyIssueCount: new Set(assemblyIssues.map((it) => it.key)).size,
+    missingSideCount: missingSide.length,
     withQuote: !isProject,
   })
   const onPieces = wizard.step === 'pieces'
@@ -307,7 +329,7 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
     priceLevel,
     variant,
     layoutAdjustments,
-    services: services.lines,
+    services: billed.lines,
     draft: quote.draft,
     projectId: isProject ? null : project?.id,
     onCreated: () => clearAutosave('quote'),
@@ -561,6 +583,7 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
         priceLevel?: number
         materials?: MaterialForm[]
         layoutAdjustments?: LayoutAdjustment[] | null
+        relabel?: boolean
       } = {},
     ) => {
       const nextVariant = overrides.variant ?? variant
@@ -568,14 +591,19 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
       const nextAdjustments =
         overrides.layoutAdjustments !== undefined ? overrides.layoutAdjustments : layoutAdjustments
       // Read off the overrides rather than from a flag every caller would have to pass: only the
-      // level change, the per-board marks (which travel as `materials`) and a hand adjustment are
-      // re-prices. Everything else — the auto-run, another alternative — searches.
+      // level change, the per-board marks (which travel as `materials`), a hand adjustment and new
+      // workshop codes are re-prices. Everything else — the auto-run, another alternative — searches.
       const reprice =
+        !!overrides.relabel ||
         overrides.priceLevel !== undefined ||
         overrides.materials !== undefined ||
         overrides.layoutAdjustments !== undefined
 
-      const payload = buildPayload(overrides.materials ?? materials, pieces.requirements)
+      const payload = buildPayload(
+        overrides.materials ?? materials,
+        pieces.requirements,
+        serviceCatalog,
+      )
       if (payload.validCount === 0) {
         addToast('No hay piezas válidas para optimizar. Revisa materiales y medidas.', 'warning')
         // Nothing was sent, so no `onSettled` will fire: a scheduled recompute that lands here
@@ -588,6 +616,7 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
       const signatureWith = (adjustments: LayoutAdjustment[] | null) =>
         signatureOf(payload.materials, payload.requirements, nextVariant, nextLevel, adjustments)
       let sent = signatureWith(nextAdjustments)
+      const sentCodes = codesOf(payload.requirements)
       optimize.mutate(
         {
           materials: payload.materials,
@@ -612,16 +641,26 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
               )
             }
             setResultSignature(sent)
+            setResultCodes(sentCodes)
           },
           onSettled: () => {
-            attemptedSignature.current = sent
+            attemptedSignature.current = sent + sentCodes
             setRecalcScheduled(false)
             setIsSearching(false)
           },
         },
       )
     },
-    [materials, pieces.requirements, variant, priceLevel, layoutAdjustments, optimize, addToast],
+    [
+      materials,
+      pieces.requirements,
+      serviceCatalog,
+      variant,
+      priceLevel,
+      layoutAdjustments,
+      optimize,
+      addToast,
+    ],
   )
 
   // Leaving the Despiece step cleans up after the editor and then refuses ambiguous input: blank
@@ -669,11 +708,11 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
     // — and with no overrides, which reads as a search: the fullscreen overlay over a number that
     // moves by cents, plus a duplicate request 300 ms before the real one.
     if (recalcScheduled) return
-    if (hasResult && !isStale) return
+    if (hasResult && !isStale && !isRelabelled) return
     // Already attempted and it did not succeed: leave the error on screen rather than retrying the
     // same payload on every render.
-    if (attemptedSignature.current === signature) return
-    runOptimize()
+    if (attemptedSignature.current === signature + codes) return
+    runOptimize({ relabel: hasResult && !isStale })
   }, [
     wizard.step,
     optimize.isPending,
@@ -681,7 +720,9 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
     recalcScheduled,
     hasResult,
     isStale,
+    isRelabelled,
     signature,
+    codes,
     runOptimize,
   ])
 
@@ -884,7 +925,9 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
           ? 'Falta elegir el tapacanto de algunas piezas.'
           : assemblyCount > 0
             ? `${assemblyReason(assemblyCount)}.`
-            : undefined
+            : missingSide.length > 0
+              ? `${MISSING_SIDE_REASON}.`
+              : undefined
 
   // The step trail with the actions menu at the end of its row: one compact line above the work, and
   // the only thing there is — no title, no toolbar. It stays inside the workspace so it survives
@@ -968,7 +1011,7 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
     // total sits a screen below the client field.
     <span className="text-nowrap">
       <span className="text-body-secondary small">Total</span>{' '}
-      <strong>{fmtMoney(pricingWithServices(result.pricing, services.lines).total)}</strong>
+      <strong>{fmtMoney(pricingWithServices(result.pricing, billed.lines).total)}</strong>
     </span>
   ) : wizard.step === 'layout' && result && result.layoutGroups.length > 0 ? (
     // Not on a phone: there it would put the bar on two lines, and the sheet's own stats sit right
@@ -1036,6 +1079,7 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
               onDismissIssues={() => setIssues([])}
               missingBanding={missingBanding}
               assemblyIssues={assemblyIssues}
+              missingSide={missingSide}
               collapsed={groups.collapsed}
               onToggleGroup={groups.toggle}
               onAddMaterial={addMaterial}
@@ -1053,6 +1097,7 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
               isStale={isStale}
               missingBanding={missingBanding}
               assemblyIssues={assemblyIssues}
+              missingSide={missingSide}
               priceLevel={priceLevel}
               onPriceLevelChange={handlePriceLevelChange}
               isPending={optimize.isPending || recalcScheduled}
@@ -1060,10 +1105,11 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
               onToggleLevel={handleToggleLevel}
               wholeBoardKeys={wholeBoardKeys}
               onToggleWholeBoard={handleToggleWholeBoard}
-              services={services.lines}
-              onAddService={services.add}
-              onUpdateService={services.update}
-              onRemoveService={services.remove}
+              services={billed.lines}
+              unbilled={unbilledWorks(built.requirements, serviceCatalog ?? [])}
+              onAddService={billed.add}
+              onUpdateService={billed.update}
+              onRemoveService={billed.remove}
               withServices={!isProject}
               blockedAction={isProject ? 'marcar el proyecto como listo' : undefined}
               container={modalContainer}
@@ -1075,7 +1121,7 @@ export const OptimizerWorkspace = ({ mode }: OptimizerWorkspaceProps) => {
               result={result}
               requirements={built.requirements}
               priceLevel={priceLevel}
-              services={services.lines}
+              services={billed.lines}
               draft={quote.draft}
               onDraftChange={quote.setField}
               createError={createQuote.error}

@@ -57,10 +57,12 @@ import ServiceLines from './ServiceLines'
 import {
   buildServiceLines,
   serviceLineFromApi,
+  servicesTotal,
   useServiceLines,
   type ServiceLineForm,
 } from './useServiceLines'
-import { useServices } from 'src/features/services/useServices'
+import { unbilledWorks, withPieces } from './pieceServiceLines'
+import { useServiceCatalog } from 'src/features/services/useServices'
 import OptimizationPreview from 'src/features/optimizer/OptimizationPreview'
 import LayoutEditorModal from 'src/features/optimizer/layoutEditor/LayoutEditorModal'
 import { unplacedReason } from 'src/features/optimizer/useOptimizerWizard'
@@ -97,6 +99,8 @@ import { requirementCutList } from 'src/features/optimizer/cutList'
 import { bandingLookup } from 'src/features/optimizer/pieceFields'
 import { assemblyRowIssues } from 'src/features/optimizer/assemblyRows'
 import AssemblyIssuesAlert from 'src/features/optimizer/AssemblyIssuesAlert'
+import MissingSideAlert from 'src/features/optimizer/MissingSideAlert'
+import { piecesMissingWorkSide } from 'src/features/optimizer/pieceWork'
 import { Modal, ModalTitle } from 'src/shared/components/Modal'
 import ChangeBranchModal from 'src/features/branches/ChangeBranchModal'
 import ChangeClientModal from 'src/features/clients/ChangeClientModal'
@@ -229,6 +233,11 @@ function formFromPreOrderData(
     specialEdges: (r.specialEdges ?? []).map((e) => ({
       side: e.side,
       productId: String(e.productId),
+    })),
+    work: (r.work ?? []).map((w) => ({
+      text: w.text,
+      serviceId: w.serviceId != null ? String(w.serviceId) : '',
+      units: w.units ?? 1,
     })),
     hingingCode: r.hingingCode ?? '',
     groovingCode: r.groovingCode ?? '',
@@ -397,6 +406,8 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
   // "Dirty" tracking: keep "Actualizar" disabled until the editable state differs from the loaded
   // baseline. The baseline is seeded once (from the same normalized path as `currentSignature`, so it
   // always matches at mount) and re-synced after a successful save.
+  const catalog = useServiceCatalog()
+  const serviceCatalog = catalog ?? []
   const currentSignature = editSignature(
     materials,
     editor.requirements,
@@ -412,8 +423,14 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
   const exportPiecesCsv = () =>
     downloadCsv('piezas.csv', requirementsToCsv(editor.requirements, materials, boards))
 
-  const { data: servicesCatalog } = useServices({ isActive: true, limit: 100 })
-  const serviceCatalog = servicesCatalog?.items ?? []
+  // An untouched quote shows and keeps what it saved, however its codes read today. The first edit is
+  // what counts the pieces' own services again: on screen before saving, as the server will.
+  const live = buildPayload(materials, editor.requirements, isDirty ? catalog : undefined)
+  const billed = isDirty ? withPieces(serviceLines, live.requirements, catalog) : serviceLines
+  const savedServicesTotal = servicesTotal(
+    (preOrder.additionalServices ?? []).map(serviceLineFromApi),
+  )
+
   const updatePreOrder = useUpdatePreOrder()
   const changeClient = useChangePreOrderClient()
   const changeBranch = useChangePreOrderBranch()
@@ -438,38 +455,29 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
     })
 
   const doSave = (variantValue: number, extra: { layoutAdjustments?: null } = {}) => {
-    const { materials: mInputs, requirements: rInputs } = buildPayload(
-      materials,
-      editor.requirements,
-    )
-    updatePreOrder.mutate(
-      {
-        id: preOrder.id,
-        data: {
-          materials: mInputs,
-          requirements: rInputs,
-          additionalServices: buildServiceLines(services),
+    // «Otra alternativa» on an untouched quote sends the alternative alone, so its bill stays put.
+    const edits = isDirty
+      ? {
+          materials: live.materials,
+          requirements: live.requirements,
+          additionalServices: buildServiceLines(billed.lines),
           notes: notes || undefined,
           priceLevel,
-          variant: variantValue,
-          ...extra,
-        },
-      },
+        }
+      : {}
+    updatePreOrder.mutate(
+      { id: preOrder.id, data: { ...edits, variant: variantValue, ...extra } },
       {
         onSuccess: (updated) => {
           setOptimization(updated.optimization)
           // The server keeps the hand adjustments an edit did not break and drops the rest.
           setLayoutAdjustments(updated.layoutAdjustments ?? null)
+          // It also counts the lines the pieces carry, so what it saved is what is shown.
+          const saved = (updated.additionalServices ?? []).map(serviceLineFromApi)
+          serviceLines.set(saved)
           // The saved state is the new baseline, so "Actualizar" disables again until further edits.
           setBaselineSignature(
-            editSignature(
-              materials,
-              editor.requirements,
-              services,
-              notes,
-              priceLevel,
-              variantValue,
-            ),
+            editSignature(materials, editor.requirements, saved, notes, priceLevel, variantValue),
           )
         },
       },
@@ -649,15 +657,19 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
   const missingBanding = piecesMissingBandingProduct(editor.requirements)
   // Assemblies whose layers disagree: the API refuses the update (422 ASSEMBLY_MISMATCH).
   const assemblyIssues = assemblyRowIssues(editor.requirements)
-  const blocksSave = missingBanding.length > 0 || assemblyIssues.length > 0
+  const missingSide = piecesMissingWorkSide(editor.requirements)
+  const blocksSave =
+    missingBanding.length > 0 || assemblyIssues.length > 0 || missingSide.length > 0
   const saveDisabledHint =
     missingBanding.length > 0
       ? 'Falta seleccionar el tapacanto'
       : assemblyIssues.length > 0
         ? 'Hay ensambles que no coinciden'
-        : canSave && !isDirty
-          ? 'Sin cambios por guardar'
-          : undefined
+        : missingSide.length > 0
+          ? 'Falta el lado de algunas perforaciones'
+          : canSave && !isDirty
+            ? 'Sin cambios por guardar'
+            : undefined
 
   // Preventive twin of the 400 below: `require_phone` is a hard backend rule (a quote is not sent to
   // someone who cannot be invoiced), and finding that out by clicking is a wasted round trip.
@@ -971,11 +983,13 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
                 into the despiece panel: they are one or two rows and they belong with the costs. */}
             <div className="eyebrow mb-2">Servicios adicionales</div>
             <ServiceLines
-              services={services}
+              services={billed.lines}
               catalog={serviceCatalog}
-              onAdd={serviceLines.add}
-              onUpdate={serviceLines.update}
-              onRemove={serviceLines.remove}
+              unbilled={unbilledWorks(live.requirements, serviceCatalog)}
+              savedTotal={isDirty ? savedServicesTotal : undefined}
+              onAdd={billed.add}
+              onUpdate={billed.update}
+              onRemove={billed.remove}
             />
             <hr className="my-4 d-none d-md-block" />
           </div>
@@ -1120,6 +1134,11 @@ const PreOrderView = ({ preOrder }: { preOrder: PreOrder }) => {
               Selecciona el tapacanto para poder actualizar la cotización.
             </CAlert>
           )}
+          <MissingSideAlert
+            rows={missingSide}
+            onGo={nav.revealPiece}
+            blocks="Hace falta para poder actualizar la cotización."
+          />
           <AssemblyIssuesAlert
             issues={assemblyIssues}
             onGo={nav.revealPiece}

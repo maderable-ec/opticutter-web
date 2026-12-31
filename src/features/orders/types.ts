@@ -184,6 +184,7 @@ export interface OrderPiece {
   canRotate?: boolean
   edges?: OrderPieceEdges | null
   // Workshop codes (abisagrado / ranurado / ensamble / división); null = no such work.
+  workText?: string | null
   hingingCode?: string | null
   groovingCode?: string | null
   assemblyCode?: string | null
@@ -516,6 +517,7 @@ export interface CutPiece {
   edges?: PlacedPieceEdges | null
   // Workshop codes of the cut-list row this piece comes from; null = no such work. What the
   // operator reads under the canto, and what the bander's "Adicionales" is counted on.
+  workText?: string | null
   hingingCode?: string | null
   groovingCode?: string | null
   assemblyCode?: string | null

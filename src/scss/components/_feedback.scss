@@ -147,3 +147,14 @@
   margin: 0;
   color: var(--cui-secondary-color);
 }
+
+// `HoverTip`: CoreUI's tooltip, placed by hand. Never under the mouse, so it cannot hold it.
+.hover-tip {
+  position: fixed;
+  width: max-content;
+  pointer-events: none;
+
+  .tooltip-inner {
+    max-width: none;
+  }
+}

@@ -15,6 +15,13 @@ describe('workshop codes', () => {
     expect(workshopCodesBare(codes)).toBe('B2 · D1')
   })
 
+  it('writes the works as typed, before the codes', () => {
+    const piece = { workText: '2P (L) · RAN 3MM', assemblyCode: 'E1' }
+    expect(workshopCodesLine(piece)).toBe('2P (L) · RAN 3MM · Ens E1')
+    expect(workshopCodesBare(piece)).toBe('2P (L) · RAN 3MM · E1')
+    expect(hasWorkshopCodes({ workText: '2P (L)' })).toBe(true)
+  })
+
   it('treats blank codes as no work', () => {
     expect(hasWorkshopCodes(codes)).toBe(true)
     expect(hasWorkshopCodes({ hingingCode: '  ', groovingCode: null })).toBe(false)

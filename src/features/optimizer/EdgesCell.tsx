@@ -3,6 +3,7 @@ import { CButton, CButtonGroup, CFormSelect } from '@coreui/react'
 import Icon from 'src/shared/icons/Icon'
 
 import CantoPreview from 'src/shared/components/CantoPreview'
+import HoverTip from 'src/shared/components/HoverTip'
 import SearchableSelect from 'src/shared/components/SearchableSelect'
 import type { EdgeBandingProduct } from 'src/features/products/types'
 import { sidesDescription } from 'src/shared/utils/specialEdges'
@@ -173,14 +174,15 @@ const EdgesCell = ({
         {renderHandle(EDGE_COLS.edgeBandingBandType)}
       </div>
 
-      <div
+      <HoverTip
         {...region('edgeBandingProductId')}
         className="edges-cell__region edges-cell__tape"
-        title={
+        tip={
           missing
             ? 'Selecciona el tapacanto para el canto definido'
             : tape && `${tape.name} (${tape.code})`
         }
+        container={container}
       >
         <SearchableSelect
           size="sm"
@@ -209,27 +211,32 @@ const EdgesCell = ({
           container={container}
         />
         {renderHandle(EDGE_COLS.edgeBandingProductId)}
-      </div>
+      </HoverTip>
 
       <div {...region('specialEdges')}>
         {specialEdgeTags(special, byId, req).map(({ productId, sides, label, product }) => {
           const fits = specialEdgeFits(product, thickness)
           return (
-            <button
+            <HoverTip
               key={productId}
-              type="button"
-              className={`filter-chip filter-chip--sm filter-chip--button${fits && product ? '' : ' filter-chip--warning'}`}
-              title={
+              className="d-flex"
+              tip={
                 product
                   ? `${product.name} (${product.code}) en ${sidesDescription(sides, req)}` +
                     (fits ? '' : ' · no cubre el espesor del tablero')
                   : 'Tapacanto fuera del catálogo activo'
               }
-              aria-label={`Canto especial ${label} de la pieza ${number}`}
-              onClick={() => onAssist()}
+              container={container}
             >
-              +{label}
-            </button>
+              <button
+                type="button"
+                className={`filter-chip filter-chip--sm filter-chip--button${fits && product ? '' : ' filter-chip--warning'}`}
+                aria-label={`Canto especial ${label} de la pieza ${number}`}
+                onClick={() => onAssist()}
+              >
+                +{label}
+              </button>
+            </HoverTip>
           )
         })}
         {req.hardEdgeCut === false && hasHardCut(req, byId, hardMm) && (

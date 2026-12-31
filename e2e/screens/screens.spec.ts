@@ -8,6 +8,7 @@ import type { Product } from 'src/features/products/types'
 import type { ProjectSummary } from 'src/features/projects/types'
 import type { MockApi } from '../fixtures/api'
 import {
+  additionalService,
   boardProduct,
   branch,
   branchConsumables,
@@ -27,6 +28,7 @@ import {
   scoringStatus,
   stockCheck,
   user,
+  workServices,
   workshopQueueItem,
 } from '../fixtures/data'
 import {
@@ -123,6 +125,7 @@ const seedFullDespiece = async (api: MockApi, page: Page) => {
       new URL(req.url()).searchParams.get('type') === 'edge_banding' ? [TAPE, HARD_TAPE] : [BOARD],
     )
     .post('/optimize/', planResponse())
+    .list('/additional-services/', workServices())
   const [side, back, door, rail, top] = DESPIECE as [
     RequirementForm,
     RequirementForm,
@@ -145,8 +148,7 @@ const seedFullDespiece = async (api: MockApi, page: Page) => {
         ...door,
         hardEdgeCut: false,
         edgeBanding: { ...door.edgeBanding, productId: HARD_TAPE.id, bandType: 'Hard' },
-        hingingCode: '3P (L)',
-        groovingCode: 'RAN 3MM',
+        work: ['3P (L)', 'RAN 3MM'].map((text) => ({ text, serviceId: '', units: 1 })),
       },
       { ...rail, edgeBanding: { ...rail.edgeBanding, productId: '' } },
       { ...top, ...layer },
@@ -375,7 +377,23 @@ const SCENARIOS: Scenario[] = [
     act: async (page) => {
       await page.getByLabel('Trabajo de taller de la pieza 1').fill('558')
       await page.keyboard.press('Enter')
+      await page.getByRole('button', { name: 'Trabajos de taller de la pieza 1' }).click()
       await modalSettled(page)
+    },
+  },
+  {
+    // A code half said: the answers under the box, the first one lit by Enter. And one left like that.
+    name: 'optimizer-taller-sugerencias',
+    path: '/preorders/new',
+    roles: ['vendedor'],
+    ready: '.pieces-pane',
+    viewports: ['desktop', 'infinix'],
+    setup: (api, page) => seedFullDespiece(api, page),
+    act: async (page) => {
+      await page.getByLabel('Trabajo de taller de la pieza 1').fill('3p')
+      await page.getByLabel('Trabajo de taller de la pieza 4').fill('2')
+      await page.keyboard.press('Enter')
+      await page.getByRole('listbox').waitFor()
     },
   },
   {
@@ -446,6 +464,29 @@ const SCENARIOS: Scenario[] = [
     roles: ['vendedor'],
     ready: '.action-bar',
     setup: (api, page) => seedDespiece(api, page),
+  },
+  {
+    // The lines the pieces carry, a work nothing charges, and one typed by hand that is on no piece.
+    name: 'optimizer-costs-servicios',
+    path: '/preorders/new?step=costs',
+    roles: ['vendedor'],
+    ready: '.service-line',
+    setup: async (api, page) => {
+      await seedDespiece(api, page)
+      api.list('/additional-services/', workServices())
+      const [side, back, ...rest] = DESPIECE as [RequirementForm, ...RequirementForm[]]
+      const work = (text: string) => [{ text, serviceId: '', units: 1 }]
+      await seedOptimizer(
+        page,
+        [boardMaterial()],
+        [
+          { ...side, work: work('2P (L)') },
+          { ...(back as RequirementForm), work: work('FILO 45°') },
+          ...rest,
+        ],
+        [{ serviceId: 6, name: 'Ranurado', unitPrice: 2, quantity: 1 }],
+      )
+    },
   },
   {
     name: 'optimizer-quote',
@@ -1031,10 +1072,23 @@ const SCENARIOS: Scenario[] = [
     ready: '.surface',
     setup: (api) => {
       api.list('/additional-services/', [
-        { id: '1', name: 'Perforación de bisagra', price: 0.5, isActive: true },
-        { id: '2', name: 'Ranura para fondo', price: 1.25, isActive: true },
-        { id: '3', name: 'Armado de módulo', price: 15, isActive: false },
+        ...workServices(),
+        additionalService({ id: '5', name: 'Armado de módulo', price: 15, isActive: false }),
       ])
+    },
+  },
+  {
+    // A service that is the shop's work: its code, how it bills.
+    name: 'service-form',
+    path: '/catalog/services',
+    roles: ['administrador'],
+    ready: '.surface',
+    setup: (api) => {
+      api.list('/additional-services/', workServices())
+    },
+    act: async (page) => {
+      await page.getByText('Abisagrado').filter({ visible: true }).click()
+      await modalSettled(page)
     },
   },
   {

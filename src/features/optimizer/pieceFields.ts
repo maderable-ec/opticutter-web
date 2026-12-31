@@ -1,6 +1,6 @@
 import type { SelectOption } from 'src/shared/components/SearchableSelect'
 import type { EdgeBandingProduct } from 'src/features/products/types'
-import { workshopCodesLine } from 'src/shared/utils/workshopCodes'
+import { rowWorkLine } from './readWork'
 import { stripBandingPrefix } from 'src/shared/utils/text'
 import { cutSize, type CutSize, type SideBandTypes } from 'src/shared/utils/hardEdges'
 import type { BandType, EdgeBandingForm, RequirementForm } from './optimizerForm'
@@ -339,7 +339,7 @@ export const pieceReadout = (
     quantity: qty > 0 ? qty : null,
     canto: notation === '—' ? null : bandType ? `${notation} ${BANDTYPE_ABBR[bandType]}` : notation,
     specialTapes: new Set((r.specialEdges ?? []).map((e) => e.productId)).size,
-    codes: workshopCodesLine(r),
+    codes: rowWorkLine(r),
     cutDims: cut && (cut.heightOff || cut.widthOff) ? `${cut.height} × ${cut.width}` : null,
   }
 }

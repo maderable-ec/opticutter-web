@@ -14,7 +14,6 @@ import Icon from 'src/shared/icons/Icon'
 import BottomSheet from 'src/shared/components/BottomSheet'
 import CantoPreview from 'src/shared/components/CantoPreview'
 import SearchableSelect from 'src/shared/components/SearchableSelect'
-import { workshopCodesLine } from 'src/shared/utils/workshopCodes'
 import type { BoardProduct, EdgeBandingProduct } from 'src/features/products/types'
 import type { MaterialForm, RequirementForm } from './optimizerForm'
 import {
@@ -37,6 +36,9 @@ import {
 import { cantoLimit, specialEdgeTags, specialSidesOf } from './specialEdges'
 import EdgesAssistant from './EdgesAssistant'
 import WorkAssistant from './WorkAssistant'
+import { WORK_FIELDS } from './pieceWork'
+import { rowWorkLine } from './readWork'
+import { useServiceCatalog } from 'src/features/services/useServices'
 import type { ModalContainer } from './types'
 import type { PiecesEditor } from './usePiecesEditor'
 import { useBoardEdgeBandings, useCutRules } from './useOptimizer'
@@ -98,6 +100,7 @@ const PieceEditSheet = ({
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [assist, setAssist] = useState<'edges' | 'work' | null>(null)
+  const services = useServiceCatalog() ?? []
   const ids = { height: useId(), width: useId(), quantity: useId(), label: useId(), canto: useId() }
 
   // Enter walks the fields the way the grid's rows do, and the last one puts the keyboard away.
@@ -127,7 +130,7 @@ const PieceEditSheet = ({
   const bandingMissing = needsBandingProduct(req)
   const issue = requirementIssues([req], materials)[0]
   const specialTags = specialEdgeTags(req.specialEdges ?? [], byId, req)
-  const codes = workshopCodesLine(req)
+  const codes = rowWorkLine(req)
   // The seller types the final size; a hard tape cuts it short and an assembly adds its allowance,
   // said under the measure it moves. Short, in the shop's own CD: the measures share one row of three
   // narrow columns on a phone. Over the whole despiece, since a layer takes its assembly's discount.
@@ -469,7 +472,12 @@ const PieceEditSheet = ({
           problems={problems.length ? problems : undefined}
           assemblyMm={cutRules.assemblyAllowanceMm}
           container={container}
-          onWrite={update}
+          services={services}
+          onChange={(next) => {
+            for (const field of WORK_FIELDS) {
+              if ((next[field] ?? '') !== (req[field] ?? '')) update(field, next[field])
+            }
+          }}
           onAddLayer={() => editor.addLayer(flat)}
           onClose={() => setAssist(null)}
         />

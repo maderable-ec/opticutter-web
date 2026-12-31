@@ -28,7 +28,9 @@ import EdgesCell, { EDGE_COLS } from './EdgesCell'
 import FillMenu from './FillMenu'
 import WorkAssistant from './WorkAssistant'
 import WorkCell from './WorkCell'
-import { workFieldOf } from './pieceWork'
+import { WORK_FIELDS, knownWorks } from './pieceWork'
+import { useServiceCatalog } from 'src/features/services/useServices'
+import type { AdditionalService } from 'src/features/services/types'
 import { useToastStore } from 'src/shared/store/toastStore'
 import { COPYABLE_FIELDS, skippedFillMessage } from './usePiecesEditor'
 import { usePasteCopiedCell } from './usePasteCopiedCell'
@@ -41,7 +43,6 @@ import type {
   SortDir,
   SortField,
 } from './usePiecesEditor'
-import { WORKSHOP_CODES } from 'src/shared/utils/workshopCodes'
 import { cutHint } from 'src/shared/utils/hardEdges'
 import { assemblyCutHint } from 'src/shared/utils/assembly'
 import { assemblyRowCuts, assemblyRowIssues } from './assemblyRows'
@@ -111,6 +112,7 @@ const COL_FIELDS: FillableField[] = [
   'work', // col 8 — the workshop codes
 ]
 const WORK_COL = 8
+const NO_SERVICES: AdditionalService[] = []
 
 // The two composite columns, as their header's fill menu names what they hold.
 const EDGE_FILLS: { field: FillableField; label: string }[] = [
@@ -122,8 +124,9 @@ const EDGE_FILLS: { field: FillableField; label: string }[] = [
   { field: 'hardEdgeCut', label: '✂ CD (descuento de canto duro)' },
 ]
 const WORK_FILLS: { field: FillableField; label: string }[] = [
-  { field: 'work', label: 'Todos los trabajos' },
-  ...WORKSHOP_CODES.map(({ field, label }) => ({ field, label: `Solo ${label.toLowerCase()}` })),
+  { field: 'work', label: 'Todo' },
+  { field: 'pieceWork', label: 'Los trabajos, sin el ensamble' },
+  { field: 'assemblyCode', label: 'Solo el ensamble' },
 ]
 
 // Floors of Largo and Ancho (at most 4 digits, «2440», with the small input's padding and the number
@@ -230,6 +233,7 @@ const PieceRowsTable = ({
   // The size the saw cuts each row at, over EVERY row (by flat index): a layer of an assembly takes
   // its assembly's hard-tape discount, and its other layers may sit in another material's table.
   const cutRules = useCutRules()
+  const services = useServiceCatalog() ?? NO_SERVICES
   const cuts = useMemo(
     () => assemblyRowCuts(editor.requirements, byId, cutRules),
     [editor.requirements, byId, cutRules],
@@ -242,6 +246,12 @@ const PieceRowsTable = ({
     }
     return byRow
   }, [editor.requirements])
+
+  // The codes every «Taller» box offers while one is typed.
+  const known = useMemo(
+    () => knownWorks(editor.requirements, services),
+    [editor.requirements, services],
+  )
 
   const containerRef = useRef<HTMLDivElement>(null)
   // Cell showing the fill handle (follows focus, like Excel's "active cell"). Local row index.
@@ -275,6 +285,13 @@ const PieceRowsTable = ({
     const current = editor.requirements[flat]
     for (const field of ['edgeBanding', 'specialEdges', 'hardEdgeCut'] as const) {
       if (next[field] !== current?.[field]) update(flat, field, next[field])
+    }
+  }
+  // The same for its works, from the cell or the assistant.
+  const writeWork = (flat: number, next: RequirementForm) => {
+    const current = editor.requirements[flat]
+    for (const field of WORK_FIELDS) {
+      if ((next[field] ?? '') !== (current?.[field] ?? '')) update(flat, field, next[field])
     }
   }
   // Applies a tape picked from the whole catalogue, keeping the band type in step with it.
@@ -460,17 +477,6 @@ const PieceRowsTable = ({
     }
   }
 
-  // A code that names no work is not guessed: its row is left as it was, and this says which.
-  const reportUnread = (field: PasteableField, values: string[]) => {
-    if (field !== 'work') return
-    const unread = [...new Set(values.filter((v) => !workFieldOf(v)))]
-    if (unread.length === 0) return
-    addToast(
-      `Sin agregar en Taller, no dicen qué trabajo son: ${unread.map((v) => `«${v}»`).join(', ')}. Escríbelos en la celda y pulsa Enter para elegirlo.`,
-      'warning',
-    )
-  }
-
   // Table paste: overwrites from the active row and creates new rows within this group as needed.
   const handlePaste = useCallback(
     (e: ClipboardEvent) => {
@@ -496,7 +502,6 @@ const PieceRowsTable = ({
         ) {
           e.preventDefault()
           pasteIntoRows(field, lines[0] ?? '', selected)
-          reportUnread(field, lines)
           track('pieces_cells_pasted', { rows: selected.size })
         }
         return
@@ -520,7 +525,6 @@ const PieceRowsTable = ({
       if (!field || !PASTEABLE_FIELDS.has(field) || isNaN(rawRow)) return
       e.preventDefault()
       pasteIntoField(startFlat, field, lines)
-      reportUnread(field, lines)
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [pasteRows, pasteIntoField, pasteIntoRows, selected, startIndex, materialUid],
@@ -911,8 +915,11 @@ const PieceRowsTable = ({
                       col={WORK_COL}
                       onFocus={() => setActiveCell({ row: local, col: WORK_COL })}
                       onNavigate={(e) => handleKeyDown(e, local, WORK_COL)}
-                      onWrite={(field, code) => update(i, field, code)}
-                      onAssist={(text) => setAssist({ kind: 'work', row: local, text })}
+                      services={services}
+                      known={known}
+                      container={container}
+                      onChange={(next) => writeWork(i, next)}
+                      onAssist={() => setAssist({ kind: 'work', row: local })}
                     />
                     {renderHandle(local, WORK_COL)}
                   </CTableDataCell>
@@ -1015,11 +1022,11 @@ const PieceRowsTable = ({
           req={assistReq}
           rows={editor.requirements}
           pieceLabel={pieceName(assistReq, assist.row)}
-          pendingText={assist.text}
+          services={services}
           problems={assemblyProblems.get(flatOf(assist.row))}
           assemblyMm={cutRules.assemblyAllowanceMm}
           container={container}
-          onWrite={(field, code) => update(flatOf(assist.row), field, code)}
+          onChange={(next) => writeWork(flatOf(assist.row), next)}
           onAddLayer={() => addLayer(flatOf(assist.row))}
           onClose={closeAssist}
         />

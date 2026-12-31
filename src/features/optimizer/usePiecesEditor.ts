@@ -11,7 +11,9 @@ import {
 import type { MaterialForm, RequirementForm } from './optimizerForm'
 import { seatSpecialEdges } from './specialEdges'
 import { layerTwin, spreadAssemblyMark, withAssemblyCode } from './assemblyRows'
-import { withWork, withWorkOf, workFieldOf } from './pieceWork'
+import { addWork, withWorkOf, withWorksOf } from './pieceWork'
+import { isAssemblyCode } from './readWork'
+import { splitWorks } from './workNotation'
 import { nextAssemblyCode } from 'src/shared/utils/assembly'
 
 // Campos que admiten "rellenar hacia abajo" (aplicar de una fila a varias).
@@ -28,12 +30,10 @@ export type FillableField =
   | 'edgeBandingProductId'
   | 'edgeBandingBandType'
   | 'specialEdges'
-  // The whole «Taller» cell; the four after it, one work at a time (the header's menu).
+  // The whole «Taller» cell, or one half of it (the header's menu): the works, or the Ens code.
   | 'work'
-  | 'hingingCode'
-  | 'groovingCode'
+  | 'pieceWork'
   | 'assemblyCode'
-  | 'divisionCode'
 export type FillScope = 'all' | 'selected'
 
 // Fields a pasted column of values can land in. The label and the workshop codes stay text (the rest
@@ -158,6 +158,7 @@ export const applyField = (
     return { ...r, hardEdgeCut: src.hardEdgeCut !== false }
   }
   if (field === 'work') return withWorkOf(r, src)
+  if (field === 'pieceWork') return withWorksOf(r, src)
   if (field === 'assemblyCode') return withAssemblyCode(r, src.assemblyCode ?? '')
   if (field === 'height' || field === 'width') return withMeasure(r, field, src[field])
   return { ...r, [field]: src[field] }
@@ -254,9 +255,8 @@ export const pasteNotice = (
   return parts.length ? parts.join('. ') : null
 }
 
-// A pasted value written into a text or measure column, as typed: a measure keeps the notation
-// (`withMeasure`), and a workshop code goes to the work it names, beside the row's other works. One
-// that names none leaves the row as it was; the grid says which (`workFieldOf`).
+// A pasted value written into a text or measure column: a measure keeps the notation (`withMeasure`),
+// and a workshop code takes the shop's form and joins the row's other works, or names its assembly.
 export const writePasted = (
   r: RequirementForm,
   field: PasteableField,
@@ -264,8 +264,11 @@ export const writePasted = (
 ): RequirementForm => {
   const text = raw.trim()
   if (field === 'work') {
-    const work = workFieldOf(text)
-    return work ? withWork(r, work, text) : r
+    return splitWorks(text).reduce((row, code) => {
+      if (isAssemblyCode(code)) return withAssemblyCode(row, code)
+      const next = addWork(row, code)
+      return typeof next === 'string' ? row : next
+    }, r)
   }
   if (field === 'label') return { ...r, label: text }
   const number = Number(text.replace(',', '.'))

@@ -5,6 +5,7 @@ import {
   CForm,
   CFormInput,
   CFormLabel,
+  CFormSelect,
   CFormSwitch,
   CModalBody,
   CModalFooter,
@@ -13,14 +14,38 @@ import {
 
 import { ApiError } from 'src/shared/api/types'
 import FieldError from 'src/shared/components/FieldError'
-import type { AdditionalService, AdditionalServicePayload } from './types'
+import type { AdditionalService, AdditionalServicePayload, ServiceCharge } from './types'
 import Spinner from 'src/shared/components/Spinner'
 
 interface FormState {
   name: string
   price: number | string
   isActive: boolean
+  createsWork: boolean
+  code: string
+  chargeBy: ServiceCharge
+  assemblyLayers: number | string
 }
+
+// How a work turns the cut list into a quantity on the bill.
+const CHARGES: { value: ServiceCharge; label: string; hint: string }[] = [
+  {
+    value: 'count',
+    label: 'Por la cantidad del código',
+    hint: 'El número del código por las piezas: 2P (L) en 4 piezas cobra 8.',
+  },
+  { value: 'piece', label: 'Por pieza', hint: 'Una vez por cada pieza que lo lleva.' },
+  {
+    value: 'assembly',
+    label: 'Por ensamble',
+    hint: 'Una vez por cada pieza ensamblada con ese número de capas.',
+  },
+  {
+    value: 'manual',
+    label: 'No se cobra solo',
+    hint: 'Llega al taller; el cobro se agrega a mano en Costos.',
+  },
+]
 
 const mapServerErrors = (error: Error | null): Record<string, string> => {
   if (!(error instanceof ApiError)) return {}
@@ -45,16 +70,31 @@ const ServiceForm = ({ service, onSubmit, onCancel, isSubmitting, error }: Servi
     name: service?.name ?? '',
     price: service?.price ?? '',
     isActive: service?.isActive ?? true,
+    createsWork: service?.createsWork ?? false,
+    code: service?.code ?? '',
+    chargeBy: service?.chargeBy ?? 'manual',
+    assemblyLayers: service?.assemblyLayers ?? 2,
   })
 
   // Each label names its field, for a screen reader and for the tap on the label itself.
   const id = useId()
   const fieldErrors = mapServerErrors(error)
   const hasGenericError = error && Object.keys(fieldErrors).length === 0
+  const byAssembly = form.chargeBy === 'assembly'
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    onSubmit({ name: form.name, price: Number(form.price), isActive: form.isActive })
+    const { createsWork } = form
+    onSubmit({
+      name: form.name,
+      price: Number(form.price),
+      isActive: form.isActive,
+      createsWork,
+      // Only what applies: an assembly is named by its Ens code, not by one of its own.
+      code: createsWork && !byAssembly ? form.code.trim() : null,
+      chargeBy: createsWork ? form.chargeBy : 'manual',
+      assemblyLayers: createsWork && byAssembly ? Number(form.assemblyLayers) : null,
+    })
   }
 
   return (
@@ -92,6 +132,86 @@ const ServiceForm = ({ service, onSubmit, onCancel, isSubmitting, error }: Servi
             />
             <FieldError name="price" errors={fieldErrors} />
           </CCol>
+          <CCol xs={12}>
+            <CFormSwitch
+              id={`${id}-work`}
+              label="Genera trabajo en el taller"
+              checked={form.createsWork}
+              onChange={(e) =>
+                setForm((f) => ({
+                  ...f,
+                  createsWork: e.target.checked,
+                  // The usual one, rather than a work that bills nothing.
+                  chargeBy: e.target.checked && f.chargeBy === 'manual' ? 'piece' : f.chargeBy,
+                }))
+              }
+            />
+            <div className="form-text">
+              {form.createsWork
+                ? 'Se escribe en «Taller» del despiece, llega al taller con la pieza y se cobra solo.'
+                : 'Solo se cobra: el vendedor lo agrega en Costos.'}
+            </div>
+          </CCol>
+          {form.createsWork && (
+            <>
+              <CCol xs={12} sm={7}>
+                <CFormLabel htmlFor={`${id}-charge`}>Forma de cobro</CFormLabel>
+                <CFormSelect
+                  id={`${id}-charge`}
+                  value={form.chargeBy}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, chargeBy: e.target.value as ServiceCharge }))
+                  }
+                  options={CHARGES.map(({ value, label }) => ({ value, label }))}
+                />
+                <div className="form-text">
+                  {CHARGES.find((c) => c.value === form.chargeBy)?.hint}
+                </div>
+                <FieldError name="chargeBy" errors={fieldErrors} />
+              </CCol>
+              <CCol xs={12} sm={5}>
+                {byAssembly ? (
+                  <>
+                    <CFormLabel htmlFor={`${id}-layers`}>
+                      Capas <span className="text-danger">*</span>
+                    </CFormLabel>
+                    <CFormInput
+                      id={`${id}-layers`}
+                      type="number"
+                      inputMode="numeric"
+                      value={form.assemblyLayers}
+                      onChange={(e) => setForm((f) => ({ ...f, assemblyLayers: e.target.value }))}
+                      required
+                      min={2}
+                      max={6}
+                    />
+                    <FieldError name="assemblyLayers" errors={fieldErrors} />
+                  </>
+                ) : (
+                  <>
+                    <CFormLabel htmlFor={`${id}-code`}>
+                      Código <span className="text-danger">*</span>
+                    </CFormLabel>
+                    <CFormInput
+                      id={`${id}-code`}
+                      value={form.code}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))
+                      }
+                      required
+                      maxLength={8}
+                      pattern="[A-ZÑ]+"
+                      title="Solo letras, sin espacios"
+                      autoComplete="off"
+                      placeholder={form.chargeBy === 'count' ? 'Ej: P' : 'Ej: RAN'}
+                    />
+                    <div className="form-text">Lo que escribe el vendedor, solo letras.</div>
+                    <FieldError name="code" errors={fieldErrors} />
+                  </>
+                )}
+              </CCol>
+            </>
+          )}
           <CCol xs={12}>
             <CFormSwitch
               id={`${id}-active`}

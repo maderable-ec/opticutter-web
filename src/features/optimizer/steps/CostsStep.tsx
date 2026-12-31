@@ -9,11 +9,12 @@ import {
   servicesNetTotal,
   type ServiceLineForm,
 } from 'src/features/preorders/useServiceLines'
-import { useServices } from 'src/features/services/useServices'
+import { useServiceCatalog } from 'src/features/services/useServices'
 import { KEY } from 'src/shared/utils/platform'
 import type { ModalContainer, OptimizeResponse } from '../types'
 import UnplacedPiecesAlert from '../UnplacedPiecesAlert'
 import AssemblyIssuesAlert from '../AssemblyIssuesAlert'
+import MissingSideAlert from '../MissingSideAlert'
 import type { AssemblyIssue } from 'src/shared/utils/assembly'
 import { EdgeBandingSummaryTable, Kpi, MaterialsSummaryTable } from '../summaryTables'
 import Spinner from 'src/shared/components/Spinner'
@@ -42,6 +43,8 @@ interface CostsStepProps {
   missingBanding: number[]
   // Assemblies whose layers disagree: the quote is blocked until they are fixed in Despiece.
   assemblyIssues?: AssemblyIssue[]
+  // Pieces whose perforations do not say their side: the other wall of the next step.
+  missingSide?: number[]
   priceLevel: number
   // Recomputes the quote. Cheap despite being a round trip: `/optimize` is cached by input hash, so
   // changing only the level re-prices the same cut plan instead of searching again.
@@ -57,6 +60,8 @@ interface CostsStepProps {
   onToggleWholeBoard: (materialKey: string) => void
   // Billed services, owned by the page so they survive stepping away and land in the autosave.
   services: ServiceLineForm[]
+  // Work the shop will do that nothing charges (`unbilledWorks`): said here, never blocks.
+  unbilled?: string[]
   onAddService: () => void
   onUpdateService: <K extends keyof ServiceLineForm>(
     uid: string,
@@ -74,28 +79,27 @@ interface CostsStepProps {
 
 type ServicesSectionProps = Pick<
   CostsStepProps,
-  'services' | 'onAddService' | 'onUpdateService' | 'onRemoveService' | 'container'
+  'services' | 'unbilled' | 'onAddService' | 'onUpdateService' | 'onRemoveService' | 'container'
 >
 
 // Apart so the catalog is asked for only where services are billed: the designer's optimizer has no
 // services, and no permission to read their catalog.
 const ServicesSection = ({
   services,
+  unbilled,
   onAddService,
   onUpdateService,
   onRemoveService,
   container,
 }: ServicesSectionProps) => {
-  // Queried here rather than in the page: this is server state, and the request should not go out
-  // until someone actually reaches the step that spends it.
-  const { data: catalogData } = useServices({ isActive: true, limit: 100 })
-  const catalog = catalogData?.items ?? []
+  const catalog = useServiceCatalog() ?? []
   return (
     <>
       <div className="eyebrow mb-2">Servicios adicionales</div>
       <ServiceLines
         services={services}
         catalog={catalog}
+        unbilled={unbilled}
         onAdd={onAddService}
         onUpdate={onUpdateService}
         onRemove={onRemoveService}
@@ -112,6 +116,7 @@ const CostsStep = ({
   isStale,
   missingBanding,
   assemblyIssues = [],
+  missingSide = [],
   priceLevel,
   onPriceLevelChange,
   isPending,
@@ -120,6 +125,7 @@ const CostsStep = ({
   wholeBoardKeys,
   onToggleWholeBoard,
   services,
+  unbilled,
   onAddService,
   onUpdateService,
   onRemoveService,
@@ -170,6 +176,11 @@ const CostsStep = ({
               al paso Despiece.
             </CAlert>
           )}
+
+          <MissingSideAlert
+            rows={missingSide}
+            blocks={`No podrás ${blockedAction} hasta decirlo — vuelve al paso Despiece.`}
+          />
 
           <AssemblyIssuesAlert
             issues={assemblyIssues}
@@ -223,6 +234,7 @@ const CostsStep = ({
           {withServices && (
             <ServicesSection
               services={services}
+              unbilled={unbilled}
               onAddService={onAddService}
               onUpdateService={onUpdateService}
               onRemoveService={onRemoveService}

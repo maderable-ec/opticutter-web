@@ -41,6 +41,7 @@ import type {
 import type { PreOrder, PreOrderSummary } from 'src/features/preorders/types'
 import type { BoardProduct, EdgeBandingProduct } from 'src/features/products/types'
 import type { ReviewPreOrder } from 'src/features/review/types'
+import type { AdditionalService } from 'src/features/services/types'
 import type { EdgeSide } from 'src/shared/utils/cutDrawing'
 
 // Stub data typed against the app's own types: when an API contract changes, the stubs stop
@@ -109,6 +110,53 @@ export const edgeBandingProduct = (
   attributes: { bandType: 'Soft', width: 19, thickness: 0.45 },
   ...overrides,
 })
+
+/** A service of the catalog; a plain charge unless told what work it is. */
+export const additionalService = (
+  overrides: Partial<AdditionalService> = {},
+): AdditionalService => ({
+  id: '4',
+  name: 'Despiece',
+  price: 20,
+  isActive: true,
+  createsWork: false,
+  code: null,
+  chargeBy: 'manual',
+  assemblyLayers: null,
+  ...overrides,
+})
+
+/** The catalog once the admin says which services are the shop's work. */
+export const workServices = (): AdditionalService[] => {
+  const work = { createsWork: true }
+  return [
+    additionalService(),
+    {
+      ...additionalService(work),
+      id: '1',
+      name: 'Abisagrado',
+      price: 0.25,
+      code: 'P',
+      chargeBy: 'count',
+    },
+    {
+      ...additionalService(work),
+      id: '6',
+      name: 'Ranurado',
+      price: 2,
+      code: 'RAN',
+      chargeBy: 'piece',
+    },
+    {
+      ...additionalService(work),
+      id: '3',
+      name: 'Ensamble 2 piezas',
+      price: 5,
+      chargeBy: 'assembly',
+      assemblyLayers: 2,
+    },
+  ]
+}
 
 // A quote as the client sees it through the public link: one board, two pieces.
 export const reviewPreOrder = (overrides: Partial<ReviewPreOrder> = {}): ReviewPreOrder => ({

@@ -94,6 +94,7 @@ export const layerTwin = (r: RequirementForm, code: string): RequirementForm => 
   hardEdgeCut: true,
   edgeBanding: emptyEdgeBanding(),
   specialEdges: [],
+  work: [],
   hingingCode: '',
   groovingCode: '',
   divisionCode: '',
