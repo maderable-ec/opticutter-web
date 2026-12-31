@@ -1,4 +1,5 @@
 import type { BranchRef } from 'src/features/branches/types'
+import type { PreOrderCreate } from 'src/features/preorders/types'
 import type { MockApi } from './fixtures/api'
 import {
   branch,
@@ -8,6 +9,7 @@ import {
   order,
   preOrder,
   stockCheck,
+  workServices,
 } from './fixtures/data'
 import { stubOptimizer } from './fixtures/scenarios'
 import { expect, test } from './fixtures/test'
@@ -257,6 +259,50 @@ const RIGHT_CLIENT = client({
   firstName: 'Grace',
   lastName: 'Hopper',
   identifier: '0912345678',
+})
+
+// A quote saved before the works billed themselves reads as it was saved. The first edit counts them:
+// on screen, beside what was saved, before anyone presses «Actualizar».
+test('una cotización guardada cuenta sus trabajos recién al editarla', async ({
+  page,
+  api,
+  loginAs,
+}) => {
+  await loginAs(['vendedor'], { user: { branchId: 1 } })
+  stubQuote(api)
+  api.list('/additional-services/', workServices())
+  const base = preOrder()
+  const saved = preOrder({
+    requirements: base.requirements?.map((r) =>
+      r.label === 'Puerta' ? { ...r, hingingCode: '3P (L)' } : r,
+    ),
+    // Billed by hand at half its price, and short of the six it takes.
+    additionalServices: [{ serviceId: 1, name: 'Abisagrado', unitPrice: 0.5, quantity: 2 }],
+  })
+  api.get('/preorders/123', saved)
+  api.put('/preorders/123', saved)
+
+  await page.goto('/preorders/123')
+  const line = page.locator('.service-line')
+  const save = page.getByRole('button', { name: /Actualizar cotización/ })
+  await expect(line.getByLabel('Cantidad')).toHaveValue('2')
+  await expect(save).toBeDisabled()
+
+  // Another alternative is not an edit of the bill: it travels alone.
+  await page.getByRole('button', { name: /Otra alternativa/ }).click()
+  await expect.poll(() => api.requests('PUT', '/preorders/123').length).toBe(1)
+  expect(api.requests('PUT', '/preorders/123')[0]?.postDataJSON()).toEqual({ variant: 1 })
+
+  await line.getByLabel(/P\. Unit\./).fill('0.4')
+  await expect(line.first()).toContainText('Del despiece')
+  await expect(line.first().locator('.service-line__qty')).toContainText('6')
+  await expect(page.getByText('(guardado: $1,00)')).toBeVisible()
+  await save.click()
+  await expect.poll(() => api.requests('PUT', '/preorders/123').length).toBe(2)
+  const sent = api.requests('PUT', '/preorders/123')[1]?.postDataJSON() as PreOrderCreate
+  expect(sent.additionalServices).toEqual([
+    { serviceId: 1, name: 'Abisagrado', unitPrice: 0.4, quantity: 6, fromPieces: true },
+  ])
 })
 
 test('una cotización abierta corrige su cliente sin tocar el enlace', async ({

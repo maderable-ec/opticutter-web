@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
 import { track } from 'src/shared/analytics'
-import { WORKSHOP_CODES } from 'src/shared/utils/workshopCodes'
+import { WORKSHOP_CODES, workshopCodesBare } from 'src/shared/utils/workshopCodes'
 import { assemblyKey } from 'src/shared/utils/assembly'
 import type { LayoutAdjustment, MaterialInput, RequirementInput } from './types'
 
@@ -59,6 +59,8 @@ export interface WizardGates {
   // Assemblies whose layers disagree (`assemblyRowIssues`). The API refuses to save them, so the
   // Cotización step is a wall for them too.
   assemblyIssueCount?: number
+  // Pieces whose perforations do not say their side (`piecesMissingWorkSide`): the same wall.
+  missingSideCount?: number
   // False on a designer's project («Diseñar»): it is quoted by a seller, so its trail ends at Costos.
   withQuote?: boolean
 }
@@ -66,6 +68,8 @@ export interface WizardGates {
 // "Un ensamble no coincide" / "2 ensambles no coinciden".
 export const assemblyReason = (count: number): string =>
   count === 1 ? 'Un ensamble no coincide' : `${count} ensambles no coinciden`
+
+export const MISSING_SIDE_REASON = 'Falta decir en qué lado van algunas perforaciones'
 
 // "Una pieza no entra" / "3 piezas no entran": the reason the Cotización step gives while the plan
 // leaves pieces out. Exported so the Cotización step itself says the same words.
@@ -77,16 +81,27 @@ export const unplacedReason = (count: number): string =>
 //
 // The workshop codes are left out: they move no piece and no price (the API keeps them out of its
 // hash too), so typing one must not turn the result stale and send the next step back through the
-// search overlay. They still ride in the payload, which is what the quote and the order read.
+// search overlay. They still ride in the payload, which is what the quote and the order read; the
+// ones the diagram prints come back with the plan, so they have a signature of their own (`codesOf`).
 //
 // Except on a layer of an assembly: there the Ens code says which rows are cut alike, so it moves
 // geometry. What signs is the code normalized, the way the rule groups rows (`assemblyKey`).
 const withoutWorkshopCodes = (r: RequirementInput): Record<string, unknown> => {
   const geometry: Record<string, unknown> = { ...r }
+  delete geometry.work
   for (const { field } of WORKSHOP_CODES) delete geometry[field]
   if (r.assemblyAllowance) geometry.assemblyGroup = assemblyKey(r.assemblyCode)
   return geometry
 }
+
+// What the plan on screen prints on its pieces. When only this moved, the plan is asked for again
+// without the overlay: the API answers it from its cache, with the codes of today.
+export const codesOf = (requirements: RequirementInput[]): string =>
+  JSON.stringify(
+    requirements.map((r) =>
+      workshopCodesBare({ ...r, workText: r.work?.map((w) => w.text).join(' · ') }),
+    ),
+  )
 
 //
 // The hand adjustments ARE in: they decide which sheets exist and where every piece sits.
@@ -111,6 +126,7 @@ export const useOptimizerWizard = ({
   canQuote,
   unplacedCount,
   assemblyIssueCount = 0,
+  missingSideCount = 0,
   withQuote = true,
 }: WizardGates) => {
   const [params, setParams] = useSearchParams()
@@ -159,9 +175,10 @@ export const useOptimizerWizard = ({
       if (id === 'quote' && !hasResult) return 'Primero hay que optimizar'
       if (id === 'quote' && unplacedCount > 0) return unplacedReason(unplacedCount)
       if (id === 'quote' && assemblyIssueCount > 0) return assemblyReason(assemblyIssueCount)
+      if (id === 'quote' && missingSideCount > 0) return MISSING_SIDE_REASON
       return STEPS[STEP_IDS.indexOf(id)]?.blockedReason ?? ''
     },
-    [hasResult, unplacedCount, assemblyIssueCount],
+    [hasResult, unplacedCount, assemblyIssueCount, missingSideCount],
   )
 
   const goTo = useCallback(

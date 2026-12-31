@@ -19,6 +19,8 @@ export interface ServiceLineForm {
   name: string // snapshot of the service name (from the catalog on pick)
   unitPrice: number | string
   quantity: number | string
+  // Counted off the cut list (`pieceServiceLines.ts`): only its price is typed here.
+  fromPieces: boolean
 }
 
 let seq = 0
@@ -30,6 +32,7 @@ export const emptyServiceLine = (): ServiceLineForm => ({
   name: '',
   unitPrice: '',
   quantity: 1,
+  fromPieces: false,
 })
 
 // Rebuilds editable form state from stored API lines (a saved pre-order, or an optimizer draft).
@@ -39,6 +42,7 @@ export const serviceLineFromApi = (s: AdditionalServiceInput): ServiceLineForm =
   name: s.name,
   unitPrice: s.unitPrice,
   quantity: s.quantity,
+  fromPieces: s.fromPieces === true,
 })
 
 const isServiceValid = (s: ServiceLineForm): boolean =>
@@ -51,6 +55,7 @@ export const buildServiceLines = (lines: ServiceLineForm[]): AdditionalServiceIn
     name: s.name.trim(),
     unitPrice: Number(s.unitPrice) || 0,
     quantity: Number(s.quantity) || 1,
+    ...(s.fromPieces ? { fromPieces: true } : {}),
   }))
 
 const round2 = (n: number) => Math.round(n * 100) / 100

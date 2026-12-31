@@ -8,6 +8,7 @@ import type { PiecesNavigation } from '../usePiecesNavigation'
 import MaterialGroups from '../MaterialGroups'
 import PiecesNav from '../PiecesNav'
 import AssemblyIssuesAlert from '../AssemblyIssuesAlert'
+import MissingSideAlert from '../MissingSideAlert'
 import type { AssemblyIssue } from 'src/shared/utils/assembly'
 
 // Step 1. The pieces editor at full page width — the whole point of the wizard: PieceRowsTable is a
@@ -49,6 +50,8 @@ interface PiecesStepProps {
   missingBanding: number[]
   // Assemblies whose layers disagree. Like `missingBanding`, it blocks the Cotización step only.
   assemblyIssues: AssemblyIssue[]
+  // Pieces whose perforations do not say their side. It blocks the same step.
+  missingSide: number[]
   // Folded groups: owned by the page, because the actions menu toggles them all at once.
   collapsed: Set<string>
   onToggleGroup: (uid: string) => void
@@ -74,6 +77,7 @@ const PiecesStep = ({
   onDismissIssues,
   missingBanding,
   assemblyIssues,
+  missingSide,
   collapsed,
   onToggleGroup,
   onAddMaterial,
@@ -141,6 +145,12 @@ const PiecesStep = ({
         Puedes optimizar igual, pero hará falta para crear la cotización.
       </CAlert>
     )}
+
+    <MissingSideAlert
+      rows={missingSide}
+      onGo={nav.revealPiece}
+      blocks="Puedes optimizar igual, pero hará falta para crear la cotización."
+    />
 
     <AssemblyIssuesAlert
       issues={assemblyIssues}

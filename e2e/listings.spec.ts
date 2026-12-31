@@ -1,5 +1,13 @@
 import type { MockApi } from './fixtures/api'
-import { boardProduct, branch, client, edgeBandingProduct, preOrderSummary } from './fixtures/data'
+import {
+  additionalService,
+  boardProduct,
+  branch,
+  client,
+  edgeBandingProduct,
+  preOrderSummary,
+  workServices,
+} from './fixtures/data'
 import { stubOptimizer } from './fixtures/scenarios'
 import { expect, test } from './fixtures/test'
 
@@ -176,5 +184,42 @@ test('en Familias, la fila abre la familia y la familia se edita desde ahí', as
   expect(api.requests('PUT', '/product-families/1')[0]?.postDataJSON()).toEqual({
     name: 'Cashmere Gris',
     description: null,
+  })
+})
+
+// What makes a service bill itself: the admin says it is the shop's work, by which code it is written
+// and how it counts.
+test('un servicio se vuelve trabajo de taller con su código y su forma de cobro', async ({
+  page,
+  api,
+  loginAs,
+}) => {
+  await loginAs(['administrador'])
+  const plain = additionalService({ id: '1', name: 'Abisagrado', price: 0.25 })
+  api.list('/additional-services/', [plain, ...workServices().slice(2)])
+  api.put('/additional-services/1', plain)
+
+  await page.goto('/catalog/services')
+  const row = (name: string) => page.locator('.list-table tbody tr', { hasText: name })
+  await expect(row('Abisagrado')).toContainText('Solo cobro')
+  await expect(row('Ranurado')).toContainText('RAN · por pieza')
+  await expect(row('Ensamble 2 piezas')).toContainText('Ensamble de 2 capas')
+
+  await row('Abisagrado').click()
+  const form = page.getByRole('dialog', { name: 'Editar servicio' })
+  await expect(form.getByLabel('Forma de cobro')).toHaveCount(0)
+  await form.getByLabel('Genera trabajo en el taller').check()
+  await form.getByLabel('Forma de cobro').selectOption({ label: 'Por la cantidad del código' })
+  await form.getByLabel(/^Código/).fill('p')
+  await form.getByRole('button', { name: 'Guardar' }).click()
+  await expect(form).toBeHidden()
+  expect(api.requests('PUT', '/additional-services/1')[0]?.postDataJSON()).toEqual({
+    name: 'Abisagrado',
+    price: 0.25,
+    isActive: true,
+    createsWork: true,
+    code: 'P',
+    chargeBy: 'count',
+    assemblyLayers: null,
   })
 })

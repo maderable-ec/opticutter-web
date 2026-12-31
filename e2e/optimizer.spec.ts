@@ -10,6 +10,7 @@ import {
   preOrder,
   stockCheck,
   unplacedOptimizeResponse,
+  workServices,
 } from './fixtures/data'
 import {
   BOARD,
@@ -135,8 +136,9 @@ test('la cotización se crea desde la barra fija', async ({ page, api }) => {
   expect(sent).toMatchObject({ clientId: 1, priceLevel: 1, source: 'dashboard' })
 })
 
-// A hard tape cuts its piece 1 mm short per side, unless the seller unticks «✂ CD» for the piece: then
-// the hint under the measure goes and the search gets the piece at the size typed.
+// A hard tape cuts its piece 1 mm short per side, unless the seller unticks «✂ CD» in the piece's edges
+// assistant: then the hint under the measure goes, the row says so, and the search gets the piece at
+// the size typed.
 test('«✂ CD» apaga el descuento de canto duro de una pieza', async ({ page, api }) => {
   const hard = edgeBandingProduct({
     id: '21',
@@ -163,17 +165,22 @@ test('«✂ CD» apaga el descuento de canto duro de una pieza', async ({ page, 
 
   await page.goto('/preorders/new')
   const rows = page.locator('.pieces-table tbody tr')
-  const tick = (row: number) => rows.nth(row).getByLabel(/Cortar 1 mm menos por lado/)
+  const assistant = page.getByRole('dialog', { name: /Cantos por lado/ })
+  const tick = assistant.getByRole('checkbox', { name: /✂ CD/ })
+  // A soft tape cuts nothing: the tick has nothing to turn off.
+  await page.getByRole('button', { name: 'Cantos por lado de la pieza 2' }).click()
+  await expect(tick).toBeChecked()
+  await expect(tick).toBeDisabled()
+  await assistant.getByRole('button', { name: 'Listo' }).click()
+
   // 2L CD on 400: cut at 398, and the tick is on.
   await expect(rows.nth(0).locator('.piece-cut-hint')).toContainText('398')
-  await expect(tick(0)).toBeChecked()
-  await expect(tick(0)).toBeEnabled()
-  // A soft tape cuts nothing: the tick has nothing to turn off.
-  await expect(tick(1)).toBeChecked()
-  await expect(tick(1)).toBeDisabled()
-
-  await tick(0).uncheck()
+  await page.getByRole('button', { name: 'Cantos por lado de la pieza 1' }).click()
+  await expect(tick).toBeChecked()
+  await tick.uncheck()
+  await assistant.getByRole('button', { name: 'Listo' }).click()
   await expect(rows.nth(0).locator('.piece-cut-hint')).toHaveCount(0)
+  await expect(rows.nth(0)).toContainText('sin ✂ CD')
 
   await page
     .locator('.action-bar')
@@ -184,6 +191,31 @@ test('«✂ CD» apaga el descuento de canto duro de una pieza', async ({ page, 
   expect(payload.requirements[0]).toMatchObject({ label: 'Lateral', hardEdgeCut: false })
   // On is the API's default: a piece left alone ships without the key.
   expect(payload.requirements[1]).not.toHaveProperty('hardEdgeCut')
+})
+
+// The despiece used to hide 600px of itself on a 1280 laptop, and every kind of work the shop added cost
+// one more column. It fits now, on one line per plain row, with the ~34px Windows' two scroll bars take
+// (headless Chrome draws none).
+test('el despiece cabe en una portátil sin scroll horizontal', async ({ page }) => {
+  await page.setViewportSize({ width: 1246, height: 800 })
+  const banded = piece(2400, 1200, 2, 'Lateral izquierdo', { left: true, right: true, top: true })
+  await seedOptimizer(
+    page,
+    [boardMaterial()],
+    [
+      { ...banded, edgeBanding: { ...banded.edgeBanding, productId: TAPE.id } },
+      piece(720, 560, 1, 'Fondo'),
+      { ...piece(720, 560, 1, 'Puerta'), divisionCode: 'DIV EN 5.5CM Y 3.5CM 1L CS' },
+    ],
+  )
+  await page.goto('/preorders/new')
+  const rows = page.locator('.pieces-table tbody tr')
+  await expect(rows).toHaveCount(3)
+  const hidden = await page
+    .locator('.pieces-pane')
+    .evaluate((pane) => pane.scrollWidth - pane.clientWidth)
+  expect(hidden).toBe(0)
+  for (const k of [0, 1]) expect((await rows.nth(k).boundingBox())?.height).toBeLessThan(44)
 })
 
 // `L` is the pair of sides along the piece's LONGER measure: a `1L` on 300×600 is banded along the
@@ -197,11 +229,11 @@ test('el Canto 1L va en el lado más largo de la pieza', async ({ page, api }) =
   )
 
   await page.goto('/preorders/new')
-  await page.getByLabel('Canto de la pieza 1').selectOption('1L')
-  await page.getByLabel('Canto de la pieza 2').selectOption('1L')
+  await page.getByLabel('Canto de la pieza 1', { exact: true }).selectOption('1L')
+  await page.getByLabel('Canto de la pieza 2', { exact: true }).selectOption('1L')
   // The second one turns out to be 900 tall: its long side is now along the height.
   await page.getByLabel('Largo de la pieza 2').fill('900')
-  await expect(page.getByLabel('Canto de la pieza 2')).toHaveValue('1L')
+  await expect(page.getByLabel('Canto de la pieza 2', { exact: true })).toHaveValue('1L')
 
   await page
     .locator('.action-bar')
@@ -220,6 +252,7 @@ test('el Canto 1L va en el lado más largo de la pieza', async ({ page, api }) =
 test('en el celular, una pieza se corrige en su hoja', { tag: '@movil' }, async ({ page, api }) => {
   await seedOptimizer(page, [boardMaterial()], [piece(720, 560, 2, 'Lateral')])
   api.post('/optimize/', planResponse())
+  api.list('/additional-services/', workServices())
 
   await page.goto('/preorders/new')
   // A new piece from the quick-entry line, by its button rather than a key a phone hides.
@@ -237,8 +270,17 @@ test('en el celular, una pieza se corrige en su hoja', { tag: '@movil' }, async 
   await sheet.getByLabel('Cant.').fill('3')
   await sheet.getByLabel('Canto', { exact: true }).selectOption('2L')
   await sheet.getByRole('button', { name: 'Canto duro' }).click()
-  // What the grid keeps for the keyboard is said, not hidden.
-  await expect(sheet).toContainText('se editan en la computadora')
+  // The grid's two assistants, from the sheet: a workshop code and a canto especial.
+  await sheet.getByRole('button', { name: 'Trabajos' }).click()
+  const work = page.getByRole('dialog', { name: /Trabajos de taller/ })
+  await work.getByRole('button', { name: 'Agregar 2P (L)' }).click()
+  await work.getByRole('button', { name: 'Listo' }).click()
+  await expect(sheet).toContainText('2P (L)')
+  await sheet.getByRole('button', { name: 'Cantos por lado' }).click()
+  const edges = page.getByRole('dialog', { name: /Cantos por lado/ })
+  await expect(edges.getByLabel('Canto del lado largo de abajo')).toContainText('Canto de la pieza')
+  await edges.getByRole('button', { name: 'Listo' }).click()
+  await expect(sheet).toBeVisible()
   await sheet.getByRole('button', { name: 'Listo' }).click()
   await expect(sheet).toBeHidden()
 
@@ -264,6 +306,7 @@ test('en el celular, una pieza se corrige en su hoja', { tag: '@movil' }, async 
       height: 720,
       width: 560,
       quantity: 3,
+      work: [{ text: '2P (L)', serviceId: 1, units: 2 }],
       edgeBanding: expect.objectContaining({
         productId: Number(TAPE.id),
         sides: expect.arrayContaining(['left', 'right']),
@@ -359,9 +402,20 @@ test('un tapacanto elegido a mano se copia a filas salteadas', async ({ page, ap
   await expect(page.getByRole('button', { name: 'Pegar tapacanto (2)' })).toBeVisible()
   await page.keyboard.press('Control+v')
 
-  await expect(tapacanto(1)).toContainText('NEGRO')
-  await expect(tapacanto(2)).toContainText('BLANCO')
-  await expect(tapacanto(3)).toContainText('NEGRO')
+  // The cell shows a tape by the alias the shop knows it by; its whole name is the accessible one.
+  await expect(tapacanto(1)).toHaveText('NGR')
+  await expect(tapacanto(1)).toHaveAccessibleName(/NEGRO 19X0.45MM \(TC-NG-19\)/)
+  await expect(tapacanto(2)).toHaveText('BLN')
+  await expect(tapacanto(3)).toHaveText('NGR')
+
+  // And under the mouse, well before a native `title`; gone with the mouse, however soon it leaves.
+  const tip = page.getByRole('tooltip')
+  await tapacanto(1).hover()
+  await expect(tip).toHaveText('TAPACANTO NEGRO 19X0.45MM (TC-NG-19)', { timeout: 500 })
+  await tapacanto(2).hover()
+  await expect(tip).toContainText('BLANCO')
+  await page.mouse.move(0, 0)
+  await expect(tip).toHaveCount(0)
 
   // The third row keeps the coordinated tape, but its list now offers the black one too.
   await tapacanto(2).click()
@@ -375,6 +429,384 @@ test('un tapacanto elegido a mano se copia a filas salteadas', async ({ page, ap
   await expect.poll(() => api.requests('POST', '/optimize/').length).toBe(1)
   const payload = api.requests('POST', '/optimize/')[0]?.postDataJSON() as OptimizePayload
   expect(payload.requirements.map((r) => r.edgeBanding?.productId)).toEqual([22, 22, 20, 22])
+})
+
+// The works of a piece are one box: the code says which service it is, and one that no service reads
+// goes to the shop all the same, in amber, until someone says what bills it. The count lands on the
+// bill by itself, where only its price is the seller's.
+test('un código de taller se cobra solo, y el que no se reconoce lo dice', async ({
+  page,
+  api,
+}) => {
+  api.list('/additional-services/', workServices())
+  api.post('/optimize/', planResponse())
+  api.list('/clients/', [client()])
+  api.post('/inventory/stock-check', stockCheck())
+  api.post('/preorders/', preOrder())
+  api.get('/preorders/123', preOrder())
+  api.get('/preorders/123/review-link', { status: 'none' })
+  await seedOptimizer(
+    page,
+    [boardMaterial()],
+    [
+      // Four doors of a quote from before the works were a list.
+      { ...piece(720, 560, 4, 'Puerta'), hingingCode: '2P (L)' },
+      piece(600, 400, 1, 'Mesa'),
+      piece(600, 400, 1, 'Mesa abajo'),
+      piece(500, 400, 3, 'Fondo'),
+    ],
+  )
+  await page.goto('/preorders/new')
+  const rows = page.locator('.pieces-table tbody tr')
+  const box = (n: number) => page.getByLabel(`Trabajo de taller de la pieza ${n}`)
+  const amber = (n: number) => rows.nth(n - 1).locator('.filter-chip--warning')
+
+  // The same work twice is refused, not billed twice.
+  await box(1).fill('2p (l)')
+  await box(1).press('Enter')
+  await expect(page.getByText('La pieza 1 ya lleva «2P (L)»')).toBeVisible()
+  // Not `fill('')`: Playwright empties a box with Supr, which here deletes the row.
+  await box(1).press('ControlOrMeta+a')
+  await box(1).press('Backspace')
+  await expect(box(1)).toHaveValue('')
+
+  // Nothing reads «558»: it stays as typed, and the assistant is where its service is told.
+  await box(4).fill('558')
+  await box(4).press('Enter')
+  await expect(amber(4)).toHaveText('558')
+  await page.getByRole('button', { name: 'Trabajos de taller de la pieza 4' }).click()
+  const ask = page.getByRole('dialog', { name: /Trabajos de taller/ })
+  await ask.getByLabel('Servicio que cobra 558').selectOption({ label: 'Ranurado' })
+  await ask.getByRole('button', { name: 'Listo' }).click()
+  await expect(amber(4)).toHaveCount(0)
+
+  // A column pasted from Excel: an ensamble marks its layers.
+  await box(2).focus()
+  await box(2).evaluate((el) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text', 'E1\nE1')
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true }))
+  })
+  await expect(rows.nth(2)).toContainText('E1')
+
+  const footer = page.locator('.action-bar')
+  await footer.getByRole('button', { name: /Optimización/ }).click()
+  await expect.poll(() => api.requests('POST', '/optimize/').length).toBe(1)
+  await footer.getByRole('button', { name: /Costos/ }).click()
+
+  // 4 doors × 2, 3 grooves and one assembly: nobody typed a quantity, and none can be.
+  const line = (name: string) => page.locator('.service-line').filter({ hasText: name })
+  await expect(page.locator('.service-line')).toHaveCount(3)
+  for (const [name, quantity] of [
+    ['Abisagrado', '8'],
+    ['Ranurado', '3'],
+    ['Ensamble 2 piezas', '1'],
+  ] as const) {
+    await expect(line(name)).toContainText('Del despiece')
+    await expect(line(name).locator('.service-line__qty')).toContainText(quantity)
+    await expect(line(name).locator('input')).toHaveCount(1)
+  }
+  // Key by key: the line used to jump to the top of the list on the first one, away from the caret.
+  await line('Ensamble 2 piezas').getByRole('spinbutton').fill('')
+  await page.keyboard.type('3.75')
+  await expect(page.locator('.service-line').last()).toContainText('Ensamble 2 piezas')
+
+  await footer.getByRole('button', { name: /Cotización/ }).click()
+  await page.getByRole('button', { name: /Ana Pérez/ }).click()
+  await footer.getByRole('button', { name: 'Crear cotización' }).click()
+  await expect(page).toHaveURL(/\/preorders\/123$/)
+  const quote = api.requests('POST', '/preorders/')[0]?.postDataJSON() as PreOrderCreate
+  expect(quote.requirements.map((r) => r.work)).toEqual([
+    [{ text: '2P (L)', serviceId: 1, units: 2 }],
+    undefined,
+    undefined,
+    [{ text: '558', serviceId: 6 }],
+  ])
+  expect(quote.requirements[0]).not.toHaveProperty('hingingCode')
+  for (const layer of [1, 2]) {
+    expect(quote.requirements[layer]).toMatchObject({ assemblyCode: 'E1', assemblyAllowance: true })
+  }
+  expect(quote.additionalServices).toEqual([
+    { serviceId: 1, name: 'Abisagrado', unitPrice: 0.25, quantity: 8, fromPieces: true },
+    { serviceId: 6, name: 'Ranurado', unitPrice: 2, quantity: 3, fromPieces: true },
+    { serviceId: 3, name: 'Ensamble 2 piezas', unitPrice: 3.75, quantity: 1, fromPieces: true },
+  ])
+})
+
+// The shop reads one spelling, whatever was typed, and what a code leaves unsaid is asked: on Enter the
+// answers are under the box, and a code left half said stays red and stops the quote.
+test('un código mal escrito se corrige, y lo que le falta se pregunta', async ({ page, api }) => {
+  api.list('/additional-services/', workServices())
+  api.post('/optimize/', planResponse())
+  api.post('/inventory/stock-check', stockCheck())
+  await seedOptimizer(
+    page,
+    [boardMaterial()],
+    [1, 2, 3, 4].map((n) => piece(720, 560, 1, `Puerta ${n}`)),
+  )
+  await page.goto('/preorders/new')
+  const rows = page.locator('.pieces-table tbody tr')
+  const box = (n: number) => page.getByLabel(`Trabajo de taller de la pieza ${n}`)
+  const tags = (n: number) => rows.nth(n - 1).locator('.filter-chip')
+  const list = page.getByRole('listbox')
+
+  // Two spellings of one work, two works in one text, and leaving the box files it too.
+  await box(1).fill('p2 l')
+  await box(1).press('Enter')
+  await box(1).fill('2p(l) 3pc')
+  await box(1).press('Enter')
+  await expect(page.getByText('La pieza 1 ya lleva «2P (L)»')).toBeVisible()
+  await box(1).press('ControlOrMeta+a')
+  await page.keyboard.type('3pc ran3mm')
+  await box(2).focus()
+  await expect(tags(1)).toHaveText(['2P (L)', '3P (C)', 'RAN 3MM'])
+
+  // No side: Enter lights the first answer instead of guessing, and the arrows reach the other.
+  await page.keyboard.type('2p')
+  await expect(list.getByRole('option')).toHaveText([
+    /2P \(L\).*largo · 720 mm/,
+    /2P \(C\).*560 mm/,
+  ])
+  await page.keyboard.press('Enter')
+  await expect(tags(2)).toHaveCount(0)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(tags(2)).toHaveText(['2P (C)'])
+  await expect(box(2)).toBeFocused()
+
+  // A slip offers what it was meant to be; a count the shop never used asks for a yes.
+  await page.keyboard.type('2o (l)')
+  await list.getByRole('option', { name: '2P (L)' }).click()
+  await expect(tags(2)).toHaveText(['2P (C)', '2P (L)'])
+  await box(3).fill('22p (l)')
+  await list.getByRole('option', { name: 'Sí, 22 en cada una' }).click()
+  await expect(tags(3)).toHaveText(['22P (L)'])
+  await expect(tags(3)).not.toHaveClass(/warning|danger/)
+  // Backspace on the empty box takes the last tag off.
+  await box(3).press('Backspace')
+  await expect(tags(3)).toHaveCount(0)
+
+  // Left half said, it is not lost: red, and in the way of the quote until its tag is touched.
+  await box(4).fill('3p')
+  await box(3).focus()
+  await expect(tags(4)).toHaveText(['3P'])
+  await expect(tags(4)).toHaveClass(/danger/)
+  await expect(page.getByText(/perforaciones sin decir en qué lado/)).toBeVisible()
+  await page.getByRole('button', { name: 'Corregir 3P de la pieza 4' }).click()
+  await list.getByRole('option', { name: '3P (L)' }).click()
+  await expect(tags(4)).toHaveText(['3P (L)'])
+  await expect(page.getByText(/perforaciones sin decir en qué lado/)).toHaveCount(0)
+
+  await page
+    .locator('.action-bar')
+    .getByRole('button', { name: /Optimización/ })
+    .click()
+  await expect.poll(() => api.requests('POST', '/optimize/').length).toBe(1)
+  const payload = api.requests('POST', '/optimize/')[0]?.postDataJSON() as OptimizePayload
+  expect(payload.requirements.map((r) => r.work?.map((w) => [w.text, w.units]))).toEqual([
+    [
+      ['2P (L)', 2],
+      ['3P (C)', 3],
+      ['RAN 3MM', undefined],
+    ],
+    [
+      ['2P (C)', 2],
+      ['2P (L)', 2],
+    ],
+    undefined,
+    [['3P (L)', 3]],
+  ])
+})
+
+// The count changed in the assistant is the code's: the row, the bill and the diagram say the same one.
+test('la cantidad del asistente cambia el código, el cobro y el diagrama', async ({
+  page,
+  api,
+}) => {
+  const plan = planResponse()
+  const labelled = (workText: string) => ({
+    ...plan,
+    layoutGroups: plan.layoutGroups.map((g) => ({
+      ...g,
+      layout: {
+        ...g.layout,
+        placedPieces: g.layout.placedPieces.map((p, i) => (i ? p : { ...p, workText })),
+      },
+    })),
+  })
+  api.list('/additional-services/', workServices())
+  api.post('/optimize/', labelled('2P (L)'))
+  await seedOptimizer(page, [boardMaterial()], [piece(720, 560, 4, 'Puerta')])
+  await page.goto('/preorders/new')
+  await page.getByLabel('Trabajo de taller de la pieza 1').fill('2p l')
+  await page.keyboard.press('Enter')
+  const footer = page.locator('.action-bar')
+  await footer.getByRole('button', { name: /Optimización/ }).click()
+  const canvas = page.locator('.plan-canvas').getByRole('img', { name: /Tablero/ })
+  await expect(canvas).toContainText('2P (L)')
+
+  api.post('/optimize/', labelled('3P (L)'))
+  await footer.getByRole('button', { name: /Despiece/ }).click()
+  await page.getByRole('button', { name: 'Trabajos de taller de la pieza 1' }).click()
+  const assistant = page.getByRole('dialog', { name: /Trabajos de taller/ })
+  // Emptied and typed again: the box used to refuse to be empty, and the 3 made it 23.
+  await assistant.getByRole('spinbutton').press('End')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type('3')
+  await expect(assistant.getByRole('spinbutton')).toHaveValue('3')
+  await expect(assistant.locator('.work-assistant__row')).toContainText('3P (L)')
+  await assistant.getByRole('button', { name: 'Listo' }).click()
+  await expect(page.locator('.pieces-table tbody tr .filter-chip')).toHaveText(['3P (L)'])
+
+  await footer.getByRole('button', { name: /Optimización/ }).click()
+  await expect(canvas).toContainText('3P (L)')
+  expect(api.requests('POST', '/optimize/')).toHaveLength(2)
+  await footer.getByRole('button', { name: /Costos/ }).click()
+  await expect(page.locator('.service-line__qty')).toContainText('12')
+  // The same plan, asked for once: nothing else moved.
+  expect(api.requests('POST', '/optimize/')).toHaveLength(2)
+})
+
+// Until the admin says which services are the shop's work, the column is what it was: codes that go to
+// the shop, with no warning and nothing on the bill.
+test('sin servicios de taller, los códigos se escriben y se copian igual', async ({
+  page,
+  api,
+}) => {
+  api.post('/optimize/', planResponse())
+  await seedOptimizer(
+    page,
+    [boardMaterial()],
+    [
+      { ...piece(720, 560, 4, 'Puerta'), hingingCode: '2P (L)' },
+      { ...piece(500, 400, 1, 'Fondo'), divisionCode: 'DIV 2/50' },
+    ],
+  )
+  await page.goto('/preorders/new')
+  const rows = page.locator('.pieces-table tbody tr')
+  const box = (n: number) => page.getByLabel(`Trabajo de taller de la pieza ${n}`)
+  await box(1).fill('RAN 3MM')
+  await box(1).press('Enter')
+  await expect(rows.nth(0).locator('.filter-chip')).toHaveText(['2P (L)', 'RAN 3MM'])
+  await expect(page.locator('.pieces-table .filter-chip--warning')).toHaveCount(0)
+  // The assistant still offers the usual codes, with no service to choose.
+  await page.getByRole('button', { name: 'Trabajos de taller de la pieza 1' }).click()
+  const assistant = page.getByRole('dialog', { name: /Trabajos de taller/ })
+  await assistant.getByRole('button', { name: '3 por pieza' }).click()
+  await expect(assistant.getByRole('button', { name: 'Agregar 3P (L)' })).toBeVisible()
+  await expect(assistant.getByRole('button', { name: 'Usuales DIV', exact: true })).toBeVisible()
+  await expect(assistant.locator('select')).toHaveCount(0)
+  await assistant.getByRole('button', { name: 'Listo' }).click()
+
+  // The whole cell travels with Ctrl+C / Ctrl+V, over whatever the other one had.
+  await box(1).focus()
+  await page.keyboard.press('Control+c')
+  await box(2).focus()
+  await page.keyboard.press('Control+v')
+  await expect(rows.nth(1).locator('.filter-chip')).toHaveText(['2P (L)', 'RAN 3MM'])
+
+  const footer = page.locator('.action-bar')
+  await footer.getByRole('button', { name: /Optimización/ }).click()
+  await expect.poll(() => api.requests('POST', '/optimize/').length).toBe(1)
+  const payload = api.requests('POST', '/optimize/')[0]?.postDataJSON() as OptimizePayload
+  for (const r of payload.requirements) {
+    expect(r).toMatchObject({ hingingCode: '2P (L)', work: [{ text: 'RAN 3MM' }] })
+    expect(r).not.toHaveProperty('divisionCode')
+  }
+  await footer.getByRole('button', { name: /Costos/ }).click()
+  await expect(page.getByText('Sin servicios adicionales.')).toBeVisible()
+  await expect(page.getByText(/ningún servicio los cobra/)).toHaveCount(0)
+})
+
+// Each side of the piece carries one thing, so a canto especial is picked by touching its side; the
+// notation still works, from the cell itself.
+test('un canto especial se elige por lado o se escribe', async ({ page, api }) => {
+  const black = edgeBandingProduct({
+    id: '22',
+    code: 'TC-NG-19',
+    name: 'TAPACANTO NEGRO 19X0.45MM',
+    alias: 'NGR',
+  })
+  api.list<Product>('/products/', (req) =>
+    new URL(req.url()).searchParams.get('type') === 'edge_banding' ? [TAPE, black] : [BOARD],
+  )
+  api.post('/optimize/', planResponse())
+  const banded = (label: string) => {
+    const p = piece(720, 560, 1, label, { left: true })
+    return { ...p, edgeBanding: { ...p.edgeBanding, productId: TAPE.id } }
+  }
+  await seedOptimizer(page, [boardMaterial()], [banded('Puerta'), banded('Lateral')])
+  await page.goto('/preorders/new')
+  const rows = page.locator('.pieces-table tbody tr')
+  const assistant = page.getByRole('dialog', { name: /Cantos por lado/ })
+  const open = (n: number) =>
+    page.getByRole('button', { name: `Cantos por lado de la pieza ${n}`, exact: true })
+
+  // Touching the drawing's lower long side opens its list.
+  await open(1).click()
+  await assistant.locator('.edges-assistant__side').nth(1).click()
+  await page.locator('.dropdown-menu.show').getByText('NEGRO 19X0.45MM').click()
+  await expect(assistant.getByLabel('Canto del lado largo de abajo')).toContainText('NEGRO')
+  await assistant.getByRole('button', { name: 'Listo' }).click()
+  await expect(rows.nth(0)).toContainText('+1L CS NGR')
+  // The caret is back on the cell it was opened from.
+  await expect(open(1)).toBeFocused()
+
+  // Typing on the cell opens the box with the first letter already in it.
+  await open(2).focus()
+  await page.keyboard.type('1C CS NGR')
+  await page.keyboard.press('Enter')
+  await assistant.getByRole('button', { name: 'Listo' }).click()
+  await expect(rows.nth(1)).toContainText('+1C CS NGR')
+
+  await page
+    .locator('.action-bar')
+    .getByRole('button', { name: /Optimización/ })
+    .click()
+  await expect.poll(() => api.requests('POST', '/optimize/').length).toBe(1)
+  const payload = api.requests('POST', '/optimize/')[0]?.postDataJSON() as OptimizePayload
+  expect(payload.requirements.map((r) => r.specialEdges)).toEqual([
+    [{ side: 'right', productId: 22 }],
+    [{ side: 'top', productId: 22 }],
+  ])
+  expect(payload.requirements.map((r) => r.edgeBanding?.sides)).toEqual([['left'], ['left']])
+})
+
+// The arrow of a column that holds several values asks which one to repeat, and the row's actions are
+// one menu.
+test('«Igualar» y el menú de la fila', async ({ page }) => {
+  const first = { ...piece(720, 560, 1, 'Puerta', { left: true, right: true }) }
+  await seedOptimizer(
+    page,
+    [boardMaterial()],
+    [
+      {
+        ...first,
+        edgeBanding: { ...first.edgeBanding, productId: TAPE.id },
+        hingingCode: '2P (L)',
+        assemblyCode: 'E7',
+        assemblyAllowance: true,
+      },
+      piece(600, 400, 1, 'Repisa'),
+    ],
+  )
+  await page.goto('/preorders/new')
+  const rows = page.locator('.pieces-table tbody tr')
+  await page.getByRole('button', { name: 'Igualar cantos en todas' }).click()
+  await page.getByRole('button', { name: 'Canto, tipo y tapacanto' }).click()
+  await expect(page.getByLabel('Canto de la pieza 2', { exact: true })).toHaveValue('2L')
+  await page.getByRole('button', { name: 'Igualar taller en todas' }).click()
+  await page.getByRole('button', { name: 'Solo el ensamble' }).click()
+  await expect(rows.nth(1)).toContainText('E7')
+  await expect(rows.nth(1)).not.toContainText('2P (L)')
+
+  await page.getByRole('button', { name: 'Menú de la pieza 2' }).click()
+  await page.getByRole('button', { name: 'Agregar capa de ensamble' }).click()
+  await expect(rows).toHaveCount(3)
+  await expect(rows.nth(2)).toContainText('E7')
+  await page.getByRole('button', { name: 'Menú de la pieza 3' }).click()
+  await page.getByRole('button', { name: /Eliminar pieza/ }).click()
+  await expect(rows).toHaveCount(2)
 })
 
 // The template a seller hands a client, and the filled copy coming back: the server reads the
@@ -419,7 +851,7 @@ test('la plantilla Excel se descarga y el archivo lleno se importa', async ({ pa
   await expect(dialog).toBeHidden()
 
   await expect(page.getByLabel('Etiqueta de la pieza 1')).toHaveValue('Lateral')
-  await expect(page.getByLabel('Canto de la pieza 1')).toHaveValue('2L1C')
+  await expect(page.getByLabel('Canto de la pieza 1', { exact: true })).toHaveValue('2L1C')
   await expect(page.getByLabel('Cantidad de la pieza 2')).toHaveValue('3')
-  await expect(page.getByLabel('Canto de la pieza 2')).toHaveValue('—')
+  await expect(page.getByLabel('Canto de la pieza 2', { exact: true })).toHaveValue('—')
 })

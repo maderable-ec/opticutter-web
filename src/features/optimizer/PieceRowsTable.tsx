@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ClipboardEvent, KeyboardEvent } from 'react'
 import {
   CButton,
-  CButtonGroup,
+  CDropdown,
+  CDropdownItem,
+  CDropdownMenu,
+  CDropdownToggle,
   CFormCheck,
   CFormInput,
-  CFormSelect,
   CTable,
   CTableBody,
   CTableDataCell,
@@ -15,31 +17,20 @@ import {
 } from '@coreui/react'
 import Icon from 'src/shared/icons/Icon'
 
-import SearchableSelect from 'src/shared/components/SearchableSelect'
-import CantoPreview from 'src/shared/components/CantoPreview'
 import type { EdgeBandingProduct } from 'src/features/products/types'
 import type { RequirementForm } from './optimizerForm'
-import {
-  BAND_TYPES,
-  displayedBandType,
-  isRequirementEmpty,
-  needsBandingProduct,
-  notationFromSides,
-  selectedSides,
-} from './optimizerForm'
-import {
-  bandingLookup,
-  cantoOptions,
-  hasHardCut,
-  tapacantoOptions,
-  withBandTypeToggle,
-  withBandingProduct,
-  withCanto,
-} from './pieceFields'
+import { isRequirementEmpty, needsBandingProduct } from './optimizerForm'
+import { bandingLookup, withBandingProduct } from './pieceFields'
 import type { ModalContainer } from './types'
 import EdgeBandingPickerModal from './EdgeBandingPickerModal'
-import SpecialEdgesCell from './SpecialEdgesCell'
-import { cantoLimit, specialSidesOf } from './specialEdges'
+import EdgesAssistant from './EdgesAssistant'
+import EdgesCell, { EDGE_COLS } from './EdgesCell'
+import FillMenu from './FillMenu'
+import WorkAssistant from './WorkAssistant'
+import WorkCell from './WorkCell'
+import { WORK_FIELDS, knownWorks } from './pieceWork'
+import { useServiceCatalog } from 'src/features/services/useServices'
+import type { AdditionalService } from 'src/features/services/types'
 import { useToastStore } from 'src/shared/store/toastStore'
 import { COPYABLE_FIELDS, skippedFillMessage } from './usePiecesEditor'
 import { usePasteCopiedCell } from './usePasteCopiedCell'
@@ -52,7 +43,6 @@ import type {
   SortDir,
   SortField,
 } from './usePiecesEditor'
-import { WORKSHOP_CODES, WORKSHOP_CODE_MAX_LENGTH } from 'src/shared/utils/workshopCodes'
 import { cutHint } from 'src/shared/utils/hardEdges'
 import { assemblyCutHint } from 'src/shared/utils/assembly'
 import { assemblyRowCuts, assemblyRowIssues } from './assemblyRows'
@@ -106,16 +96,10 @@ const cellOf = (el: EventTarget | null): { field?: FillableField; flat?: number 
 }
 
 // Fields that accept a pasted column of values to create rows.
-const PASTEABLE_FIELDS = new Set<string>([
-  'height',
-  'width',
-  'quantity',
-  'label',
-  ...WORKSHOP_CODES.map((c) => c.field),
-])
+const PASTEABLE_FIELDS = new Set<string>(['height', 'width', 'quantity', 'label', 'work'])
 
-// data-col → field mapping (material and priority columns removed). Cols 4-6 are the auto banding
-// controls, 7 the cantos especiales; 8-11 the workshop codes, in `WORKSHOP_CODES` order.
+// data-col → field mapping. Cols 4-7 share the «Cantos» cell (`EDGE_COLS`) and 8 is «Taller»: one
+// `<td>` each, but a column still for the arrows, the drag handle and the copied cell.
 const COL_FIELDS: FillableField[] = [
   'height', // col 0
   'width', // col 1
@@ -125,68 +109,48 @@ const COL_FIELDS: FillableField[] = [
   'edgeBandingBandType', // col 5 — banding type (Tipo: suave/duro)
   'edgeBandingProductId', // col 6 — banding product (Tapacanto)
   'specialEdges', // col 7 — Cantos especiales
-  ...WORKSHOP_CODES.map((c) => c.field), // cols 8-11 — Abisagrado, Ranurado, Ensamble, División
+  'work', // col 8 — the workshop codes
 ]
-const SPECIAL_COL = 7
-const CODE_COL_START = 8
-// Width of the Tapacanto column, declared once because the cell and the block inside it have to
-// agree. It is the widest in the grid and the only one holding a catalogue NAME rather than a number
-// ("PVC NOGAL TERRA 22MM X 0.45MM (TC-NOG-22)"), so 170 showed a stub of it.
-//
-// A DEFINITE width, not just a minimum: the select's label is `white-space: nowrap`, and in a table
-// with auto layout that text is the column's min-content — `text-truncate` does not shrink it there,
-// it only clips what the column already grew to fit. So a long tapacanto blew the column out to
-// ~505px and pushed the whole table past the pane, which is what "no se ve la selección" actually
-// was: not an ellipsis, the cell sitting off the right edge. A block of a fixed width caps the
-// column's min-content, so the row stays inside the pane and the label truncates with an ellipsis —
-// with the full name on the cell's `title`.
-//
-// What is left after the row's other claims: the whole row has to stay inside the pane on a 1280
-// laptop, the narrowest screen a vendedor quotes from, and Largo/Ancho keep a floor (`DIM_COL_W`)
-// so they do not collapse below a 4-digit box when it is tight. It was 260 while every option began
-// with the word "TAPACANTO"; dropping it from the label (`stripBandingPrefix`) is what pays for the
-// Cantos especiales column beside it.
-const TAPACANTO_COL_W = 200
+const WORK_COL = 8
+const NO_SERVICES: AdditionalService[] = []
 
-// Cantos especiales: a tag per special edge ("L1 CS CHM") above a small input. One tag per line at
-// this width, which is the common case — most pieces carry none, a few carry one.
-const SPECIAL_COL_W = 112
+// The two composite columns, as their header's fill menu names what they hold.
+const EDGE_FILLS: { field: FillableField; label: string }[] = [
+  { field: 'edgeBanding', label: 'Canto, tipo y tapacanto' },
+  { field: 'edgeBandingSides', label: 'Solo los lados del Canto' },
+  { field: 'edgeBandingBandType', label: 'Tipo (suave/duro)' },
+  { field: 'edgeBandingProductId', label: 'Solo el tapacanto' },
+  { field: 'specialEdges', label: 'Cantos especiales' },
+  { field: 'hardEdgeCut', label: '✂ CD (descuento de canto duro)' },
+]
+const WORK_FILLS: { field: FillableField; label: string }[] = [
+  { field: 'work', label: 'Todo' },
+  { field: 'pieceWork', label: 'Los trabajos, sin el ensamble' },
+  { field: 'assemblyCode', label: 'Solo el ensamble' },
+]
 
-// Floor of Largo and Ancho. A dimension is at most 4 digits ("2440"), which with the small input's
-// padding and the number spinner fits in 72; it was 100, and those 56 px across the two columns are
-// what pays for the fourth workshop code without pushing the row past the pane.
-const DIM_COL_W = 72
+// Floors of Largo and Ancho (at most 4 digits, «2440», with the small input's padding and the number
+// spinner) and of Etiqueta, which 1 row in 40 has. They grow with the screen; what they add up to is
+// what fits a 1280 laptop with Windows' scroll bars.
+const DIM_COL_W = 66
+const LABEL_COL_W = 80
 
 // Tapacanto (product, col 6) is a SearchableSelect outside the grid, so keyboard nav steps from Tipo
-// straight over it to the cantos especiales input. The arrows walk this list, not raw column numbers.
-const NAV_COLS = [
-  0,
-  1,
-  2,
-  3,
-  4,
-  5,
-  SPECIAL_COL,
-  ...WORKSHOP_CODES.map((_, k) => CODE_COL_START + k),
-]
+// straight over it to the cantos especiales button. The arrows walk this list, not raw column numbers.
+const NAV_COLS = COL_FIELDS.map((_, col) => col).filter(
+  (col) => col !== EDGE_COLS.edgeBandingProductId,
+)
 const LAST_COL = NAV_COLS[NAV_COLS.length - 1] ?? 0
 // Free-text cells: the horizontal arrows move the caret until it reaches the edge of the text.
-const TEXT_COLS = new Set([3, SPECIAL_COL, ...WORKSHOP_CODES.map((_, k) => CODE_COL_START + k)])
+const TEXT_COLS = new Set([3, WORK_COL])
 const stepCol = (col: number, delta: 1 | -1): number =>
   NAV_COLS[NAV_COLS.indexOf(col) + delta] ?? col
-// Narrow on purpose: a code the workshop knows is a few characters ("B2"), and this row is already
-// tight on a 1280 laptop (see TAPACANTO_COL_W). The header says Abis./Ran./Ens./Div. with the word on the
-// title for the same reason.
-const CODE_COL_W = 64
-// Every header cell: checkbox, #, Largo, Ancho, Cant., Etiqueta, Rotar, Canto, Tipo, Tapacanto,
-// ✂ CD, Cantos especiales, one per workshop code, and the actions gutter. Derived so the
-// empty-group row keeps spanning the whole table when a code is added.
-const COLUMN_COUNT = 12 + WORKSHOP_CODES.length + 1
-// What «✂ CD» does, on its header and on every tick, by the setting's millimetres.
-const hardEdgeCutTitle = (mm: number) => `Cortar ${mm} mm menos por lado con canto duro`
-// Cols whose control owns Enter and the vertical arrows itself: only the Canto notation, now that
-// Tipo is a pair of buttons that should move rows like every other cell.
-const SELECT_COLS = new Set([4])
+// Checkbox, #, Largo, Ancho, Cant., Etiqueta, Rotar, Cantos, Taller and the row's menu: what the
+// empty-group row spans.
+const COLUMN_COUNT = 10
+// Cols whose control owns Enter and the vertical arrows itself: only the Canto notation, a native
+// select.
+const SELECT_COLS = new Set<number>([EDGE_COLS.edgeBandingSides])
 
 // Fill handle shown in the bottom-right corner of the active cell.
 const handleStyle: CSSProperties = {
@@ -269,12 +233,12 @@ const PieceRowsTable = ({
   // The size the saw cuts each row at, over EVERY row (by flat index): a layer of an assembly takes
   // its assembly's hard-tape discount, and its other layers may sit in another material's table.
   const cutRules = useCutRules()
+  const services = useServiceCatalog() ?? NO_SERVICES
   const cuts = useMemo(
     () => assemblyRowCuts(editor.requirements, byId, cutRules),
     [editor.requirements, byId, cutRules],
   )
-  const HARD_EDGE_CUT_TITLE = hardEdgeCutTitle(cutRules.hardEdgeCutMm)
-  // What is wrong with each row's assembly, by flat index: shown on its Ens cell.
+  // What is wrong with each row's assembly, by flat index: shown on its «Taller» cell.
   const assemblyProblems = useMemo(() => {
     const byRow = new Map<number, string[]>()
     for (const issue of assemblyRowIssues(editor.requirements)) {
@@ -282,6 +246,12 @@ const PieceRowsTable = ({
     }
     return byRow
   }, [editor.requirements])
+
+  // The codes every «Taller» box offers while one is typed.
+  const known = useMemo(
+    () => knownWorks(editor.requirements, services),
+    [editor.requirements, services],
+  )
 
   const containerRef = useRef<HTMLDivElement>(null)
   // Cell showing the fill handle (follows focus, like Excel's "active cell"). Local row index.
@@ -293,6 +263,13 @@ const PieceRowsTable = ({
   const [sort, setSort] = useState<{ field: SortField; dir: SortDir } | null>(null)
   // Local row whose full-catalog tapacanto picker is open (one shared modal instance).
   const [pickerRow, setPickerRow] = useState<number | null>(null)
+  // Local row an assistant is open on, with what was typed on the cell to open it (one instance of
+  // each, like the picker).
+  const [assist, setAssist] = useState<{
+    kind: 'edges' | 'work'
+    row: number
+    text?: string
+  } | null>(null)
 
   const flatOf = (local: number) => startIndex + local
 
@@ -303,12 +280,38 @@ const PieceRowsTable = ({
     if (message) addToast(message, 'warning')
   }
 
-  // Applies a tapacanto choice to a piece, keeping the band type in sync with the chosen
-  // product so the "Tipo" column never contradicts it. Shared by the dropdown and the picker.
+  // A piece's banding written from its cell, the assistant or the picker: only what changed.
+  const writeEdges = (flat: number, next: RequirementForm) => {
+    const current = editor.requirements[flat]
+    for (const field of ['edgeBanding', 'specialEdges', 'hardEdgeCut'] as const) {
+      if (next[field] !== current?.[field]) update(flat, field, next[field])
+    }
+  }
+  // The same for its works, from the cell or the assistant.
+  const writeWork = (flat: number, next: RequirementForm) => {
+    const current = editor.requirements[flat]
+    for (const field of WORK_FIELDS) {
+      if ((next[field] ?? '') !== (current?.[field] ?? '')) update(flat, field, next[field])
+    }
+  }
+  // Applies a tape picked from the whole catalogue, keeping the band type in step with it.
   const setBandingProduct = (flat: number, req: RequirementForm, productId: string) =>
     update(flat, 'edgeBanding', withBandingProduct(req.edgeBanding, productId, byId))
 
   const pickerReq = pickerRow == null ? undefined : rows[pickerRow]
+  const assistReq = assist ? rows[assist.row] : undefined
+  const pieceName = (req: RequirementForm, local: number) =>
+    req.label.trim() || `Pieza ${flatOf(local) + 1}`
+  // Closing an assistant puts the caret back on the cell it was opened from.
+  const closeAssist = () => {
+    if (assist) {
+      const { row, kind } = assist
+      requestAnimationFrame(() =>
+        focusCell(row, kind === 'edges' ? EDGE_COLS.specialEdges : WORK_COL),
+      )
+    }
+    setAssist(null)
+  }
 
   // The tapacantos already chosen anywhere in this despiece. Offered in every row's list beside the
   // board's coordinated ones, so a tape picked from the whole catalogue once (a contrast, a design
@@ -322,10 +325,10 @@ const PieceRowsTable = ({
     [editor.requirements],
   )
 
-  // Ctrl+C on a structured cell (Canto, Tipo, Tapacanto, C. especiales) copies it, and Ctrl+V pastes
-  // it onto the checked rows — of any material — or onto the row the caret is in. The text columns
-  // keep the browser's copy and paste; so does the C. especiales box while it has text selected, and
-  // it takes a paste only of its own column, while empty. Esc lets go of the copied cell.
+  // Ctrl+C on a structured cell (Canto, Tipo, Tapacanto, cantos especiales, Taller) copies it, and
+  // Ctrl+V pastes it onto the checked rows — of any material — or onto the row the caret is in. The
+  // text columns keep the browser's copy and paste; so does the Taller box while it has text
+  // selected, and it takes a paste only of its own column, while empty. Esc lets go of the copied cell.
   const handleClipboardKeys = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key === 'Escape') {
       if (copied) clearCopied()
@@ -402,6 +405,8 @@ const PieceRowsTable = ({
   // With rows checked, Supr deletes the whole selection instead, matching the "Eliminar (n)" button.
   const handleRowKeyDown = (e: KeyboardEvent<HTMLElement>, local: number) => {
     if (e.key !== 'Delete') return
+    // React bubbles events out of the row's portalled menus: Supr in the tape's search box is text.
+    if (!e.currentTarget.contains(e.target as Node)) return
     e.preventDefault()
     // Stops the event reaching the window-level shortcut in MaterialGroups, which would otherwise
     // delete the selection a second time.
@@ -543,7 +548,7 @@ const PieceRowsTable = ({
     )
   }
 
-  const cellStyle = (col: number, row: number, minWidth: number): CSSProperties => ({
+  const cellStyle = (col: number, row: number, minWidth?: number): CSSProperties => ({
     minWidth,
     position: 'relative',
     ...(inFillRange(col, row) ? { boxShadow: 'inset 0 0 0 2px var(--cui-primary)' } : {}),
@@ -605,6 +610,9 @@ const PieceRowsTable = ({
     </span>
   )
 
+  const fill = (field: FillableField) =>
+    reportSkipped(field, fillDownGroup(materialUid, field, fillScope))
+
   // "Fill down" button in a column header.
   const renderFill = (field: FillableField, title: string) => (
     <CButton
@@ -612,9 +620,9 @@ const PieceRowsTable = ({
       variant="ghost"
       color="secondary"
       type="button"
-      className="p-1 ms-1"
+      className="p-1"
       title={`${title} (aplicar a ${fillScope === 'selected' ? 'seleccionadas' : 'todas'})`}
-      onClick={() => reportSkipped(field, fillDownGroup(materialUid, field, fillScope))}
+      onClick={() => fill(field)}
     >
       <Icon name="fillDown" size="sm" />
     </CButton>
@@ -643,511 +651,335 @@ const PieceRowsTable = ({
   // The wrapper has no overflow of its own: the whole editor scrolls in one pane (see
   // `.pieces-pane`), so the wheel does the same thing everywhere and one `scrollIntoView` reaches
   // any row without having to drive a second, nested scroll box.
+  //
+  // The dialogs sit beside it, not inside: React bubbles their keys and pastes to wherever they are
+  // rendered, and a Ctrl+V in one of them is not a paste onto the grid.
   return (
-    <div ref={containerRef} onPaste={handlePaste} onKeyDown={handleClipboardKeys}>
-      <CTable small bordered className="mb-0 pieces-table">
-        <CTableHead>
-          <CTableRow>
-            <CTableHeaderCell className="text-center" style={{ ...thStyle, width: 36 }}>
-              <CFormCheck
-                checked={allSelected}
-                onChange={(e) => selectMany(groupIndices, e.target.checked)}
-                title="Seleccionar todo el grupo"
-                aria-label="Seleccionar todo el grupo"
-              />
-            </CTableHeaderCell>
-            <CTableHeaderCell className="text-center" style={{ ...thStyle, width: 48 }}>
-              #
-            </CTableHeaderCell>
-            <CTableHeaderCell style={thStyle}>
-              {renderSort('height', 'Largo', 'Ordenar por largo · medida final de la pieza (mm)')}
-              {renderFill('height', 'Igualar largo')}
-            </CTableHeaderCell>
-            <CTableHeaderCell style={thStyle}>
-              {renderSort('width', 'Ancho', 'Ordenar por ancho · medida final de la pieza (mm)')}
-              {renderFill('width', 'Igualar ancho')}
-            </CTableHeaderCell>
-            <CTableHeaderCell style={thStyle}>
-              {renderSort('quantity', 'Cant.')}
-              {renderFill('quantity', 'Igualar cantidad')}
-            </CTableHeaderCell>
-            <CTableHeaderCell style={thStyle}>
-              {renderSort('label', 'Etiqueta')}
-              {renderFill('label', 'Igualar etiqueta')}
-            </CTableHeaderCell>
-            <CTableHeaderCell className="text-center" style={thStyle}>
-              Rotar
-              {renderFill('canRotate', 'Igualar rotación')}
-            </CTableHeaderCell>
-            <CTableHeaderCell style={thStyle}>
-              Canto
-              {renderFill('edgeBandingSides', 'Igualar lados de canto')}
-            </CTableHeaderCell>
-            <CTableHeaderCell style={thStyle}>
-              Tipo
-              {renderFill('edgeBandingBandType', 'Igualar tipo (suave/duro)')}
-            </CTableHeaderCell>
-            {/* Fits without widening: TAPACANTO_COL_W bounds the column well past the label + button. */}
-            <CTableHeaderCell style={thStyle}>
-              Tapacanto
-              {renderFill('edgeBandingProductId', 'Igualar tapacanto')}
-            </CTableHeaderCell>
-            {/* After the tapes it depends on: whether a hard tape cuts the piece short is decided by
-                the Canto and Tapacanto to its left. */}
-            <CTableHeaderCell className="text-center" style={thStyle} title={HARD_EDGE_CUT_TITLE}>
-              ✂ CD
-              {renderFill('hardEdgeCut', 'Igualar descuento de canto duro')}
-            </CTableHeaderCell>
-            {/* Abbreviated like Cant. and the codes, and for the same reason: the header is `nowrap`,
-                and «Cantos especiales» plus its fill-down button measured 24px past SPECIAL_COL_W on
-                a row that already runs past a 1280 pane. «C. especiales» fits inside it. */}
-            <CTableHeaderCell
-              style={thStyle}
-              title="Cantos especiales: otro tapacanto en los lados que el Canto deja sin canto, con la notación del Canto: 2L CS BLN, o 1L BLN para usar el tipo de la pieza. Se suman al Canto, no lo reemplazan."
-            >
-              C. especiales
-              {renderFill('specialEdges', 'Igualar cantos especiales')}
-            </CTableHeaderCell>
-            {WORKSHOP_CODES.map(({ field, label, abbr }) => (
-              <CTableHeaderCell
-                key={field}
-                style={thStyle}
-                title={`${label}: código del taller (en blanco = no lleva)`}
-              >
-                {abbr}.{renderFill(field, `Igualar ${label.toLowerCase()}`)}
+    <>
+      <div ref={containerRef} onPaste={handlePaste} onKeyDown={handleClipboardKeys}>
+        <CTable small bordered className="mb-0 pieces-table">
+          <CTableHead>
+            <CTableRow>
+              <CTableHeaderCell className="text-center" style={{ ...thStyle, width: 36 }}>
+                <CFormCheck
+                  checked={allSelected}
+                  onChange={(e) => selectMany(groupIndices, e.target.checked)}
+                  title="Seleccionar todo el grupo"
+                  aria-label="Seleccionar todo el grupo"
+                />
               </CTableHeaderCell>
-            ))}
-            <CTableHeaderCell style={thStyle}>
-              <span className="visually-hidden">Acciones</span>
-            </CTableHeaderCell>
-          </CTableRow>
-        </CTableHead>
-        <CTableBody>
-          {rows.map((req, local) => {
-            const i = flatOf(local)
-            const rowValid = materialValid && Number(req.height) > 0 && Number(req.width) > 0
-            // Edge banding sides defined but no tapacanto picked: valid to optimize, invalid to quote.
-            const bandingMissing = needsBandingProduct(req)
-            const isError = bandingMissing || (!rowValid && !isRequirementEmpty(req))
-            const cantoNotation = notationFromSides(req.edgeBanding.sides, req)
-            const cantoBandType = displayedBandType(req.edgeBanding, byId)
-            // The seller types the final size; a hard tape cuts it short and an assembly adds its
-            // allowance, shown under the measure.
-            const cut = cuts[i] ?? null
-            const problems = assemblyProblems.get(i)
-            // «✂ CD» only means something where a hard tape would cut the piece short; elsewhere
-            // the tick is shown on and greyed out, since the piece is cut at its final size anyway.
-            const hardCutApplies = hasHardCut(req, byId, cutRules.hardEdgeCutMm)
-            // Coordinated with the board and narrowed to the displayed type (see `tapacantoOptions`).
-            const options = tapacantoOptions(
-              req.edgeBanding,
-              cantoBandType,
-              boardEdgeBandings,
-              edgeBandings,
-              byId,
-              inUseBandings,
-            )
-            const assignedId = String(req.edgeBanding.productId)
-            const assigned = assignedId ? byId.get(assignedId) : undefined
-            const isDropTarget =
-              !!rowDrag && rowDrag.srcRow !== rowDrag.targetRow && rowDrag.targetRow === local
-            // Search paints, it never filters: a hit keeps its place in the list so every
-            // index-based operation around it stays correct.
-            const isHit = !!matches?.has(i)
-            const isActiveHit = activeMatch === i
-            return (
-              <CTableRow
-                key={i}
-                data-piece-flat={i}
-                className={
-                  isActiveHit ? 'piece-hit piece-hit--active' : isHit ? 'piece-hit' : undefined
-                }
-                color={isError ? 'danger' : undefined}
-                style={rowDrag?.srcRow === local ? { opacity: 0.5 } : undefined}
-                onKeyDown={(e) => handleRowKeyDown(e, local)}
+              <CTableHeaderCell className="text-center" style={{ ...thStyle, width: 48 }}>
+                #
+              </CTableHeaderCell>
+              <CTableHeaderCell style={thStyle}>
+                {renderSort('height', 'Largo', 'Ordenar por largo · medida final de la pieza (mm)')}
+                {renderFill('height', 'Igualar largo')}
+              </CTableHeaderCell>
+              <CTableHeaderCell style={thStyle}>
+                {renderSort('width', 'Ancho', 'Ordenar por ancho · medida final de la pieza (mm)')}
+                {renderFill('width', 'Igualar ancho')}
+              </CTableHeaderCell>
+              <CTableHeaderCell style={thStyle}>
+                {renderSort('quantity', 'Cant.')}
+                {renderFill('quantity', 'Igualar cantidad')}
+              </CTableHeaderCell>
+              <CTableHeaderCell style={thStyle}>
+                {renderSort('label', 'Etiqueta')}
+                {renderFill('label', 'Igualar etiqueta')}
+              </CTableHeaderCell>
+              <CTableHeaderCell
+                className="text-center"
+                style={thStyle}
+                title="Rotar: la pieza puede girarse al acomodarla en el tablero"
               >
-                <CTableDataCell className="text-center">
-                  {/* Every control of the row is named after the column and the piece's number: the
+                <Icon name="rotatePiece" size="sm" label="Rotar" />
+                {renderFill('canRotate', 'Igualar rotación')}
+              </CTableHeaderCell>
+              <CTableHeaderCell
+                style={thStyle}
+                title="Lados, tipo y tapacanto del Canto. Con «+», otro tapacanto en un lado libre (canto especial) y el ✂ CD de la pieza."
+              >
+                Cantos
+                <FillMenu
+                  column="Cantos"
+                  items={EDGE_FILLS}
+                  scope={fillScope}
+                  container={container}
+                  onFill={fill}
+                />
+              </CTableHeaderCell>
+              <CTableHeaderCell
+                style={thStyle}
+                title="Trabajos del taller, con su código: 2P (L), RAN 3MM, E1, DIV 2/50 (en blanco = no lleva)"
+              >
+                Taller
+                <FillMenu
+                  column="Taller"
+                  items={WORK_FILLS}
+                  scope={fillScope}
+                  container={container}
+                  onFill={fill}
+                />
+              </CTableHeaderCell>
+              <CTableHeaderCell style={thStyle}>
+                <span className="visually-hidden">Acciones</span>
+              </CTableHeaderCell>
+            </CTableRow>
+          </CTableHead>
+          <CTableBody>
+            {rows.map((req, local) => {
+              const i = flatOf(local)
+              const rowValid = materialValid && Number(req.height) > 0 && Number(req.width) > 0
+              // Edge banding sides defined but no tapacanto picked: valid to optimize, invalid to quote.
+              const bandingMissing = needsBandingProduct(req)
+              const isError = bandingMissing || (!rowValid && !isRequirementEmpty(req))
+              // The seller types the final size; a hard tape cuts it short and an assembly adds its
+              // allowance, shown under the measure.
+              const cut = cuts[i] ?? null
+              const problems = assemblyProblems.get(i)
+              const isDropTarget =
+                !!rowDrag && rowDrag.srcRow !== rowDrag.targetRow && rowDrag.targetRow === local
+              // Search paints, it never filters: a hit keeps its place in the list so every
+              // index-based operation around it stays correct.
+              const isHit = !!matches?.has(i)
+              const isActiveHit = activeMatch === i
+              return (
+                <CTableRow
+                  key={i}
+                  data-piece-flat={i}
+                  className={
+                    isActiveHit ? 'piece-hit piece-hit--active' : isHit ? 'piece-hit' : undefined
+                  }
+                  color={isError ? 'danger' : undefined}
+                  style={rowDrag?.srcRow === local ? { opacity: 0.5 } : undefined}
+                  onKeyDown={(e) => handleRowKeyDown(e, local)}
+                >
+                  <CTableDataCell className="text-center">
+                    {/* Every control of the row is named after the column and the piece's number: the
                       header says which column, but a screen reader lands on the cell, not on it. */}
-                  <CFormCheck
-                    checked={selected.has(i)}
-                    onChange={() => toggleSelect(i)}
-                    aria-label={`Seleccionar pieza ${i + 1}`}
-                  />
-                </CTableDataCell>
-                <CTableDataCell
-                  className="text-center text-body-secondary"
-                  style={{
-                    position: 'relative',
-                    width: 48,
-                    ...(isDropTarget ? { boxShadow: 'inset 0 0 0 2px var(--cui-primary)' } : {}),
-                  }}
-                >
-                  <div className="d-flex align-items-center justify-content-center gap-1">
-                    {renderRowHandle(local)}
-                    <span>{i + 1}</span>
-                  </div>
-                </CTableDataCell>
-                <CTableDataCell style={cellStyle(0, local, DIM_COL_W)}>
-                  <CFormInput
-                    size="sm"
-                    type="number"
-                    min={1}
-                    data-row={local}
-                    data-col={0}
-                    data-field="height"
-                    aria-label={`Largo de la pieza ${i + 1}`}
-                    value={req.height}
-                    onFocus={() => setActiveCell({ row: local, col: 0 })}
-                    onChange={(e) => update(i, 'height', e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, local, 0)}
-                  />
-                  {cut && cut.heightOff !== 0 && (
-                    <div
-                      className="piece-cut-hint"
-                      title={
-                        cut.allowance
-                          ? assemblyCutHint(
-                              Number(req.height),
-                              cut.height,
-                              cut.heightHard,
-                              cutRules,
-                            )
-                          : cutHint(Number(req.height), cut.height, cutRules.hardEdgeCutMm)
-                      }
-                    >
-                      ✂ {cut.height}
-                    </div>
-                  )}
-                  {renderHandle(local, 0)}
-                </CTableDataCell>
-                <CTableDataCell style={cellStyle(1, local, DIM_COL_W)}>
-                  <CFormInput
-                    size="sm"
-                    type="number"
-                    min={1}
-                    data-row={local}
-                    data-col={1}
-                    data-field="width"
-                    aria-label={`Ancho de la pieza ${i + 1}`}
-                    value={req.width}
-                    onFocus={() => setActiveCell({ row: local, col: 1 })}
-                    onChange={(e) => update(i, 'width', e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, local, 1)}
-                  />
-                  {cut && cut.widthOff !== 0 && (
-                    <div
-                      className="piece-cut-hint"
-                      title={
-                        cut.allowance
-                          ? assemblyCutHint(Number(req.width), cut.width, cut.widthHard, cutRules)
-                          : cutHint(Number(req.width), cut.width, cutRules.hardEdgeCutMm)
-                      }
-                    >
-                      ✂ {cut.width}
-                    </div>
-                  )}
-                  {renderHandle(local, 1)}
-                </CTableDataCell>
-                <CTableDataCell style={cellStyle(2, local, 56)}>
-                  <CFormInput
-                    size="sm"
-                    type="number"
-                    min={0}
-                    max={10000}
-                    data-row={local}
-                    data-col={2}
-                    data-field="quantity"
-                    aria-label={`Cantidad de la pieza ${i + 1}`}
-                    value={req.quantity}
-                    onFocus={() => setActiveCell({ row: local, col: 2 })}
-                    onChange={(e) => update(i, 'quantity', e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, local, 2)}
-                  />
-                  {renderHandle(local, 2)}
-                </CTableDataCell>
-                <CTableDataCell style={cellStyle(3, local, 110)}>
-                  <CFormInput
-                    size="sm"
-                    data-row={local}
-                    data-col={3}
-                    data-field="label"
-                    aria-label={`Etiqueta de la pieza ${i + 1}`}
-                    value={req.label}
-                    onFocus={() => setActiveCell({ row: local, col: 3 })}
-                    onChange={(e) => update(i, 'label', e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, local, 3)}
-                    placeholder="Puerta izq."
-                  />
-                  {renderHandle(local, 3)}
-                </CTableDataCell>
-                <CTableDataCell className="text-center" style={{ minWidth: 60 }}>
-                  <CFormCheck
-                    checked={req.canRotate}
-                    onChange={(e) => update(i, 'canRotate', e.target.checked)}
-                    aria-label={`Rotar la pieza ${i + 1}`}
-                  />
-                </CTableDataCell>
-                {/* The select takes whatever the preview leaves (`flex-grow-1` + `min-width: 0`):
-                    a native select reserves ~26px for its own caret, so at the width this cell used
-                    to give it, "1L2C" was painted under the caret and read as "1L2". The CS/CD
-                    abbreviation that used to sit here is gone — the Tipo column beside it shows the
-                    same derived value in words, so it was spending this cell's scarcest resource
-                    saying it twice. */}
-                <CTableDataCell
-                  data-copy-field="edgeBandingSides"
-                  style={{ ...cellStyle(4, local, 132), ...copiedStyle('edgeBandingSides', i) }}
-                >
-                  <div className="d-flex align-items-center gap-1">
-                    <CantoPreview
-                      sides={req.edgeBanding.sides}
-                      special={specialSidesOf(req.specialEdges ?? [])}
-                      measures={req}
+                    <CFormCheck
+                      checked={selected.has(i)}
+                      onChange={() => toggleSelect(i)}
+                      aria-label={`Seleccionar pieza ${i + 1}`}
                     />
-                    {/* A Canto that would share a side with a canto especial is listed but off,
-                        saying why: the special edges add to it (`cantoOptions`). */}
-                    <CFormSelect
+                  </CTableDataCell>
+                  <CTableDataCell
+                    className="text-center text-body-secondary"
+                    style={{
+                      position: 'relative',
+                      width: 48,
+                      ...(isDropTarget ? { boxShadow: 'inset 0 0 0 2px var(--cui-primary)' } : {}),
+                    }}
+                  >
+                    <div className="d-flex align-items-center justify-content-center gap-1">
+                      {renderRowHandle(local)}
+                      <span>{i + 1}</span>
+                    </div>
+                  </CTableDataCell>
+                  <CTableDataCell style={cellStyle(0, local, DIM_COL_W)}>
+                    <CFormInput
                       size="sm"
-                      className="flex-grow-1"
-                      style={{ minWidth: 0 }}
-                      value={cantoNotation}
-                      title={cantoLimit(req.specialEdges ?? [], req)}
-                      aria-label={`Canto de la pieza ${i + 1}`}
+                      type="number"
+                      min={1}
                       data-row={local}
-                      data-col={4}
-                      onFocus={() => setActiveCell({ row: local, col: 4 })}
-                      onChange={(e) => {
-                        const next = withCanto(req, e.target.value, boardEdgeBandings)
-                        if (!next) return
-                        update(i, 'edgeBanding', next.edgeBanding)
-                        update(i, 'specialEdges', next.specialEdges)
-                      }}
-                      onKeyDown={(e) => handleKeyDown(e, local, 4)}
-                    >
-                      {cantoOptions(req).map((o) => (
-                        <option key={o.value} value={o.value} disabled={o.disabled}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </CFormSelect>
-                  </div>
-                  {renderHandle(local, 4)}
-                </CTableDataCell>
-                {/* Two options, so both are on screen and cost one click — a dropdown made the
-                    commonest edit in this column a three-act open/aim/pick, once per row. Not a
-                    switch: a switch has two states and this control has THREE, because "" is real —
-                    the type is unstated and `displayedBandType` reads it off whichever tapacanto is
-                    assigned. Unstated shows as neither button pressed, and clicking the pressed one
-                    returns to it, which is what the dropdown's "—" option did.
-
-                    Labelled CS/CD rather than Suave/Duro: that is the notation this app already
-                    reads and writes everywhere else — the quick-entry line ("720×400×4 Etiqueta 1L2C
-                    CS"), the CSV's Etiqueta column, `CS_CD_TO_BANDTYPE` — so the grid says what the
-                    seller types. It is also half the width, which is width this row does not have. */}
-                <CTableDataCell
-                  data-copy-field="edgeBandingBandType"
-                  style={{ ...cellStyle(5, local, 76), ...copiedStyle('edgeBandingBandType', i) }}
-                >
-                  <CButtonGroup size="sm" role="group" aria-label="Tipo de canto">
-                    {BAND_TYPES.map((bt) => {
-                      const active = bt.value === cantoBandType
-                      return (
-                        <CButton
-                          key={bt.value}
-                          type="button"
-                          color="primary"
-                          variant={active ? undefined : 'outline'}
-                          active={active}
-                          aria-pressed={active}
-                          disabled={cantoNotation === '—'}
-                          // The button says CS/CD, so the word it stands for lives on the title and
-                          // on the accessible name — the abbreviation is the shop's, not the
-                          // screen reader's.
-                          title={`Canto ${bt.label.toLowerCase()}`}
-                          aria-label={`Canto ${bt.label.toLowerCase()}`}
-                          data-row={local}
-                          data-col={5}
-                          onFocus={() => setActiveCell({ row: local, col: 5 })}
-                          onClick={() =>
-                            update(
-                              i,
-                              'edgeBanding',
-                              withBandTypeToggle(
-                                req.edgeBanding,
-                                bt.value,
-                                cantoBandType,
-                                boardEdgeBandings,
-                              ),
-                            )
-                          }
-                          onKeyDown={(e) => handleKeyDown(e, local, 5)}
-                        >
-                          {bt.abbr}
-                        </CButton>
-                      )
-                    })}
-                  </CButtonGroup>
-                  {renderHandle(local, 5)}
-                </CTableDataCell>
-                {/* onFocus on the cell captures focus from the inner SearchableSelect button so the
-                    drag fill handle appears; the handle fills edgeBandingProductId down the group.
-
-                    See TAPACANTO_COL_W for why this column is bounded rather than merely wide. The
-                    extra room is paid for by the Prioridad column this table no longer has. */}
-                <CTableDataCell
-                  data-copy-field="edgeBandingProductId"
-                  style={{
-                    ...cellStyle(6, local, TAPACANTO_COL_W),
-                    ...(bandingMissing ? { boxShadow: 'inset 0 0 0 2px var(--cui-danger)' } : {}),
-                    ...copiedStyle('edgeBandingProductId', i),
-                  }}
-                  title={
-                    bandingMissing ? 'Selecciona el tapacanto para el canto definido' : undefined
-                  }
-                  onFocus={() => setActiveCell({ row: local, col: 6 })}
-                >
-                  <div
-                    style={{ width: TAPACANTO_COL_W }}
-                    title={assigned ? `${assigned.name} (${assigned.code})` : undefined}
-                  >
-                    <SearchableSelect
+                      data-col={0}
+                      data-field="height"
+                      aria-label={`Largo de la pieza ${i + 1}`}
+                      value={req.height}
+                      onFocus={() => setActiveCell({ row: local, col: 0 })}
+                      onChange={(e) => update(i, 'height', e.target.value)}
+                      onKeyDown={(e) => handleKeyDown(e, local, 0)}
+                    />
+                    {cut && cut.heightOff !== 0 && (
+                      <div
+                        className="piece-cut-hint"
+                        title={
+                          cut.allowance
+                            ? assemblyCutHint(
+                                Number(req.height),
+                                cut.height,
+                                cut.heightHard,
+                                cutRules,
+                              )
+                            : cutHint(Number(req.height), cut.height, cutRules.hardEdgeCutMm)
+                        }
+                      >
+                        ✂ {cut.height}
+                      </div>
+                    )}
+                    {renderHandle(local, 0)}
+                  </CTableDataCell>
+                  <CTableDataCell style={cellStyle(1, local, DIM_COL_W)}>
+                    <CFormInput
                       size="sm"
-                      value={String(req.edgeBanding.productId)}
-                      disabled={cantoNotation === '—'}
-                      placeholder={bandingMissing ? '⚠ Falta tapacanto' : '—'}
-                      searchPlaceholder="Buscar tapacanto…"
-                      emptyText="Sin tapacantos que coincidan"
-                      options={options}
-                      onChange={(v) => setBandingProduct(i, req, v)}
-                      footerLabel="Seleccionar otro…"
-                      onFooterClick={() => setPickerRow(local)}
-                      container={container}
+                      type="number"
+                      min={1}
+                      data-row={local}
+                      data-col={1}
+                      data-field="width"
+                      aria-label={`Ancho de la pieza ${i + 1}`}
+                      value={req.width}
+                      onFocus={() => setActiveCell({ row: local, col: 1 })}
+                      onChange={(e) => update(i, 'width', e.target.value)}
+                      onKeyDown={(e) => handleKeyDown(e, local, 1)}
                     />
-                  </div>
-                  {renderHandle(local, 6)}
-                </CTableDataCell>
-                <CTableDataCell
-                  className="text-center"
-                  style={{ minWidth: 60 }}
-                  title={
-                    hardCutApplies
-                      ? HARD_EDGE_CUT_TITLE
-                      : 'Sin canto duro: se corta a la medida final'
-                  }
-                >
-                  <CFormCheck
-                    checked={!hardCutApplies || req.hardEdgeCut !== false}
-                    disabled={!hardCutApplies}
-                    onChange={(e) => update(i, 'hardEdgeCut', e.target.checked)}
-                    aria-label={`${HARD_EDGE_CUT_TITLE} en la pieza ${i + 1}`}
-                  />
-                </CTableDataCell>
-                <CTableDataCell
-                  data-copy-field="specialEdges"
-                  style={{
-                    ...cellStyle(SPECIAL_COL, local, SPECIAL_COL_W),
-                    ...copiedStyle('specialEdges', i),
-                  }}
-                  onFocus={() => setActiveCell({ row: local, col: SPECIAL_COL })}
-                >
-                  <div style={{ width: SPECIAL_COL_W }}>
-                    <SpecialEdgesCell
-                      value={req.specialEdges ?? []}
-                      onChange={(next) => update(i, 'specialEdges', next)}
-                      catalog={edgeBandings}
-                      byId={byId}
-                      thickness={boardThickness}
-                      inheritedBandType={cantoBandType}
-                      autoSides={selectedSides(req.edgeBanding)}
-                      measures={req}
+                    {cut && cut.widthOff !== 0 && (
+                      <div
+                        className="piece-cut-hint"
+                        title={
+                          cut.allowance
+                            ? assemblyCutHint(Number(req.width), cut.width, cut.widthHard, cutRules)
+                            : cutHint(Number(req.width), cut.width, cutRules.hardEdgeCutMm)
+                        }
+                      >
+                        ✂ {cut.width}
+                      </div>
+                    )}
+                    {renderHandle(local, 1)}
+                  </CTableDataCell>
+                  <CTableDataCell style={cellStyle(2, local, 56)}>
+                    <CFormInput
+                      size="sm"
+                      type="number"
+                      min={0}
+                      max={10000}
+                      data-row={local}
+                      data-col={2}
+                      data-field="quantity"
+                      aria-label={`Cantidad de la pieza ${i + 1}`}
+                      value={req.quantity}
+                      onFocus={() => setActiveCell({ row: local, col: 2 })}
+                      onChange={(e) => update(i, 'quantity', e.target.value)}
+                      onKeyDown={(e) => handleKeyDown(e, local, 2)}
+                    />
+                    {renderHandle(local, 2)}
+                  </CTableDataCell>
+                  <CTableDataCell style={cellStyle(3, local, LABEL_COL_W)}>
+                    <CFormInput
+                      size="sm"
+                      data-row={local}
+                      data-col={3}
+                      data-field="label"
+                      aria-label={`Etiqueta de la pieza ${i + 1}`}
+                      value={req.label}
+                      onFocus={() => setActiveCell({ row: local, col: 3 })}
+                      onChange={(e) => update(i, 'label', e.target.value)}
+                      onKeyDown={(e) => handleKeyDown(e, local, 3)}
+                      placeholder="Puerta izq."
+                    />
+                    {renderHandle(local, 3)}
+                  </CTableDataCell>
+                  <CTableDataCell className="text-center">
+                    <CFormCheck
+                      checked={req.canRotate}
+                      onChange={(e) => update(i, 'canRotate', e.target.checked)}
+                      aria-label={`Rotar la pieza ${i + 1}`}
+                    />
+                  </CTableDataCell>
+                  <CTableDataCell
+                    style={bandingMissing ? { boxShadow: 'inset 0 0 0 2px var(--cui-danger)' } : {}}
+                  >
+                    <EdgesCell
+                      req={req}
+                      number={i + 1}
                       row={local}
-                      col={SPECIAL_COL}
-                      onFocus={() => setActiveCell({ row: local, col: SPECIAL_COL })}
-                      onNavigate={(e) => handleKeyDown(e, local, SPECIAL_COL)}
+                      boardEdgeBandings={boardEdgeBandings}
+                      edgeBandings={edgeBandings}
+                      byId={byId}
+                      inUse={inUseBandings}
+                      thickness={boardThickness}
+                      hardMm={cutRules.hardEdgeCutMm}
+                      container={container}
+                      regionStyle={(field, col) => ({
+                        ...cellStyle(col, local),
+                        ...copiedStyle(field, i),
+                      })}
+                      renderHandle={(col) => renderHandle(local, col)}
+                      onFocusCol={(col) => setActiveCell({ row: local, col })}
+                      onNavigate={(e, col) => handleKeyDown(e, local, col)}
+                      onChange={(next) => writeEdges(i, next)}
+                      onPickTape={() => setPickerRow(local)}
+                      onAssist={(text) => setAssist({ kind: 'edges', row: local, text })}
                     />
-                  </div>
-                  {renderHandle(local, SPECIAL_COL)}
-                </CTableDataCell>
-                {WORKSHOP_CODES.map(({ field, label }, k) => {
-                  const col = CODE_COL_START + k
-                  // The Ens cell names the assembly the row is a layer of, and what is wrong with it.
-                  const isAssembly = field === 'assemblyCode'
-                  const title =
-                    isAssembly && problems
-                      ? problems.join('\n')
-                      : isAssembly && req.assemblyAllowance && req.assemblyCode.trim()
-                        ? `Ensamble: capa que se corta ${cutRules.assemblyAllowanceMm} mm más para rectificar`
-                        : label
-                  return (
-                    <CTableDataCell key={field} style={cellStyle(col, local, CODE_COL_W)}>
-                      <CFormInput
+                  </CTableDataCell>
+                  <CTableDataCell
+                    data-copy-field="work"
+                    style={{ ...cellStyle(WORK_COL, local), ...copiedStyle('work', i) }}
+                  >
+                    <WorkCell
+                      req={req}
+                      number={i + 1}
+                      problems={problems}
+                      assemblyMm={cutRules.assemblyAllowanceMm}
+                      row={local}
+                      col={WORK_COL}
+                      onFocus={() => setActiveCell({ row: local, col: WORK_COL })}
+                      onNavigate={(e) => handleKeyDown(e, local, WORK_COL)}
+                      services={services}
+                      known={known}
+                      container={container}
+                      onChange={(next) => writeWork(i, next)}
+                      onAssist={() => setAssist({ kind: 'work', row: local })}
+                    />
+                    {renderHandle(local, WORK_COL)}
+                  </CTableDataCell>
+                  <CTableDataCell className="text-center">
+                    <CDropdown alignment="end" portal container={container}>
+                      <CDropdownToggle
                         size="sm"
-                        data-row={local}
-                        data-col={col}
-                        data-field={field}
-                        maxLength={WORKSHOP_CODE_MAX_LENGTH}
-                        value={req[field] ?? ''}
-                        invalid={isAssembly && !!problems}
-                        title={title}
-                        aria-label={`${label} (código del taller)`}
-                        style={{ width: CODE_COL_W }}
-                        onFocus={() => setActiveCell({ row: local, col })}
-                        onChange={(e) => update(i, field, e.target.value)}
-                        onKeyDown={(e) => handleKeyDown(e, local, col)}
-                      />
-                      {renderHandle(local, col)}
-                    </CTableDataCell>
-                  )
-                })}
-                <CTableDataCell className="text-nowrap">
-                  <CButton
-                    size="sm"
-                    variant="ghost"
-                    color="secondary"
-                    type="button"
-                    title="Duplicar pieza"
-                    onClick={() => duplicate(i)}
-                  >
-                    <Icon name="copy" />
-                  </CButton>
-                  {/* Another layer of this piece's assembly: the bare twin goes right below, selected,
-                      so «Mover a» moves it when that layer is another board. */}
-                  <CButton
-                    size="sm"
-                    variant="ghost"
-                    color="secondary"
-                    type="button"
-                    title="Agregar capa de ensamble (misma medida, sin canto)"
-                    onClick={() => addLayer(i)}
-                  >
-                    <Icon name="addLayer" />
-                  </CButton>
-                  <CButton
-                    size="sm"
-                    variant="ghost"
-                    color="danger"
-                    type="button"
-                    title="Eliminar pieza (Supr)"
-                    onClick={() => remove(i)}
-                  >
-                    <Icon name="delete" />
-                  </CButton>
+                        variant="ghost"
+                        color="secondary"
+                        caret={false}
+                        className="p-1"
+                        title="Duplicar, agregar capa o eliminar"
+                        aria-label={`Menú de la pieza ${i + 1}`}
+                      >
+                        <Icon name="overflow" />
+                      </CDropdownToggle>
+                      <CDropdownMenu>
+                        <CDropdownItem as="button" type="button" onClick={() => duplicate(i)}>
+                          <Icon name="copy" className="me-2" />
+                          Duplicar pieza
+                        </CDropdownItem>
+                        {/* Another layer of this piece's assembly: the bare twin goes right below,
+                          selected, so «Mover a» moves it when that layer is another board. */}
+                        <CDropdownItem
+                          as="button"
+                          type="button"
+                          title="Otra capa del ensamble: misma medida, sin canto"
+                          onClick={() => addLayer(i)}
+                        >
+                          <Icon name="addLayer" className="me-2" />
+                          Agregar capa de ensamble
+                        </CDropdownItem>
+                        <CDropdownItem
+                          as="button"
+                          type="button"
+                          className="text-danger"
+                          onClick={() => remove(i)}
+                        >
+                          <Icon name="delete" className="me-2" />
+                          Eliminar pieza (Supr)
+                        </CDropdownItem>
+                      </CDropdownMenu>
+                    </CDropdown>
+                  </CTableDataCell>
+                </CTableRow>
+              )
+            })}
+            {rows.length === 0 && (
+              <CTableRow>
+                <CTableDataCell
+                  colSpan={COLUMN_COUNT}
+                  className="text-center text-body-secondary small py-3"
+                >
+                  Sin piezas en este material. Usa “Agregar pieza” o la entrada rápida.
                 </CTableDataCell>
               </CTableRow>
-            )
-          })}
-          {rows.length === 0 && (
-            <CTableRow>
-              <CTableDataCell
-                colSpan={COLUMN_COUNT}
-                className="text-center text-body-secondary small py-3"
-              >
-                Sin piezas en este material. Usa “Agregar pieza” o la entrada rápida.
-              </CTableDataCell>
-            </CTableRow>
-          )}
-        </CTableBody>
-      </CTable>
+            )}
+          </CTableBody>
+        </CTable>
+      </div>
 
       {pickerReq && pickerRow != null && (
         <EdgeBandingPickerModal
@@ -1156,7 +988,7 @@ const PieceRowsTable = ({
           products={edgeBandings}
           value={String(pickerReq.edgeBanding.productId)}
           boardThickness={boardThickness}
-          pieceLabel={pickerReq.label.trim() || `Pieza ${flatOf(pickerRow) + 1}`}
+          pieceLabel={pieceName(pickerReq, pickerRow)}
           container={container}
           onSelect={(p) => {
             setBandingProduct(flatOf(pickerRow), pickerReq, String(p.id))
@@ -1169,7 +1001,37 @@ const PieceRowsTable = ({
           onClose={() => setPickerRow(null)}
         />
       )}
-    </div>
+      {assist?.kind === 'edges' && assistReq && (
+        <EdgesAssistant
+          req={assistReq}
+          pieceLabel={pieceName(assistReq, assist.row)}
+          catalog={edgeBandings}
+          boardEdgeBandings={boardEdgeBandings}
+          byId={byId}
+          inUse={inUseBandings}
+          thickness={boardThickness}
+          hardMm={cutRules.hardEdgeCutMm}
+          initialText={assist.text}
+          container={container}
+          onChange={(next) => writeEdges(flatOf(assist.row), next)}
+          onClose={closeAssist}
+        />
+      )}
+      {assist?.kind === 'work' && assistReq && (
+        <WorkAssistant
+          req={assistReq}
+          rows={editor.requirements}
+          pieceLabel={pieceName(assistReq, assist.row)}
+          services={services}
+          problems={assemblyProblems.get(flatOf(assist.row))}
+          assemblyMm={cutRules.assemblyAllowanceMm}
+          container={container}
+          onChange={(next) => writeWork(flatOf(assist.row), next)}
+          onAddLayer={() => addLayer(flatOf(assist.row))}
+          onClose={closeAssist}
+        />
+      )}
+    </>
   )
 }
 

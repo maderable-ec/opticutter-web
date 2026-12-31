@@ -1,6 +1,7 @@
 import type { Page, Request } from '@playwright/test'
 import type { MaterialForm, RequirementForm } from 'src/features/optimizer/optimizerForm'
 import type { OptimizerAutosave } from 'src/features/optimizer/optimizerStorage'
+import type { AdditionalServiceInput } from 'src/features/optimizer/types'
 import type { Product } from 'src/features/products/types'
 import type { CutRules } from 'src/shared/utils/cutRules'
 import type { MockApi } from './api'
@@ -66,6 +67,7 @@ export const piece = (
     bandType: Object.keys(canto).length > 0 ? 'Soft' : '',
   },
   specialEdges: [],
+  work: [],
   hingingCode: '',
   groovingCode: '',
   assemblyCode: '',
@@ -82,6 +84,7 @@ export const seedOptimizer = async (
   page: Page,
   materials: MaterialForm[],
   requirements: RequirementForm[] = [],
+  services: AdditionalServiceInput[] = [],
 ) => {
   const autosave: OptimizerAutosave = {
     version: 1,
@@ -92,7 +95,7 @@ export const seedOptimizer = async (
     draftName: '',
     materials,
     requirements,
-    services: [],
+    services,
   }
   await page.addInitScript((data) => {
     localStorage.setItem('cutter:optimizer:autosave:v1', data)

@@ -425,6 +425,14 @@ export interface SpecialEdgeSpec {
   productId: number
 }
 
+// One work of the shop on a piece. `units` is how many each piece takes of a service that bills by
+// count (`2P (L)` is 2); omitted when 1. No `serviceId`: the shop does it and nothing is billed.
+export interface PieceWorkInput {
+  text: string
+  serviceId?: number | null
+  units?: number
+}
+
 export interface RequirementInput {
   materialKey: string
   height: number
@@ -438,8 +446,10 @@ export interface RequirementInput {
   edgeBanding?: EdgeBandingSpec
   // Per-side tapes that win over `edgeBanding` on the sides they name. Omitted when empty.
   specialEdges?: SpecialEdgeSpec[]
-  // Workshop codes (abisagrado / ranurado / ensamble / división). Production data, not geometry: the API keeps
-  // them out of the optimization hash, and `signatureOf` keeps them out of the staleness check.
+  // The shop's work on the piece, and the codes an older quote has instead. Production data, not
+  // geometry: the API keeps them out of the optimization hash, and `signatureOf` out of the staleness
+  // check.
+  work?: PieceWorkInput[]
   hingingCode?: string
   groovingCode?: string
   assemblyCode?: string
@@ -457,6 +467,9 @@ export interface AdditionalServiceInput {
   name: string
   unitPrice: number
   quantity: number
+  // Its quantity is counted off the cut list, here for the preview and by the API on every save
+  // (`pieceServiceLines.ts`); only the price is the seller's. Sent only when true.
+  fromPieces?: boolean
 }
 
 export interface OptimizePayload {

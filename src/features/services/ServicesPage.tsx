@@ -38,6 +38,14 @@ import { Modal, ModalTitle } from 'src/shared/components/Modal'
 // Filter fields that live in the URL. `q` is the search box; the rest are the panel's.
 const FILTER_KEYS = ['q', 'isActive']
 
+// How a service reaches a quote: typed in Costos, or off the cut list by its code.
+const workOf = (s: AdditionalService): string | null => {
+  if (!s.createsWork) return null
+  if (s.chargeBy === 'assembly') return `Ensamble de ${s.assemblyLayers} capas`
+  const how = { count: 'por cantidad', piece: 'por pieza', manual: 'sin cobro automático' }
+  return `${s.code} · ${how[s.chargeBy]}`
+}
+
 interface ModalState {
   visible: boolean
   service: AdditionalService | null
@@ -192,7 +200,7 @@ const ServicesPage = () => {
                     // Only the exception: «Activo» on every row says nothing.
                     badges={s.isActive ? undefined : <ActiveBadge active={false} />}
                     amount={fmtMoney(s.price)}
-                    meta={<span>Precio con IVA</span>}
+                    meta={<span>{['Precio con IVA', workOf(s)].filter(Boolean).join(' · ')}</span>}
                     action={deleteButton(s)}
                   />
                 ))}
@@ -206,6 +214,7 @@ const ServicesPage = () => {
                 <CTableRow>
                   <CTableHeaderCell>ID</CTableHeaderCell>
                   <CTableHeaderCell>Nombre</CTableHeaderCell>
+                  <CTableHeaderCell>Taller</CTableHeaderCell>
                   <CTableHeaderCell>Precio (c/IVA)</CTableHeaderCell>
                   <CTableHeaderCell>Estado</CTableHeaderCell>
                   <CTableHeaderCell>
@@ -216,7 +225,7 @@ const ServicesPage = () => {
               <CTableBody>
                 {services.length === 0 ? (
                   <CTableRow>
-                    <CTableDataCell colSpan={5} className="p-0">
+                    <CTableDataCell colSpan={6} className="p-0">
                       {emptyState}
                     </CTableDataCell>
                   </CTableRow>
@@ -226,6 +235,9 @@ const ServicesPage = () => {
                       <CTableDataCell className="text-body-secondary">{s.id}</CTableDataCell>
                       <CTableDataCell>
                         <strong>{s.name}</strong>
+                      </CTableDataCell>
+                      <CTableDataCell className={s.createsWork ? '' : 'text-body-secondary'}>
+                        {workOf(s) ?? 'Solo cobro'}
                       </CTableDataCell>
                       <CTableDataCell>{fmtMoney(s.price)}</CTableDataCell>
                       <CTableDataCell>

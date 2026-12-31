@@ -3,9 +3,12 @@ import path from 'node:path'
 import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import type { Role } from 'src/features/auth/types'
+import type { RequirementForm } from 'src/features/optimizer/optimizerForm'
+import type { Product } from 'src/features/products/types'
 import type { ProjectSummary } from 'src/features/projects/types'
 import type { MockApi } from '../fixtures/api'
 import {
+  additionalService,
   boardProduct,
   branch,
   branchConsumables,
@@ -25,9 +28,11 @@ import {
   scoringStatus,
   stockCheck,
   user,
+  workServices,
   workshopQueueItem,
 } from '../fixtures/data'
 import {
+  BOARD,
   TAPE,
   boardMaterial,
   piece,
@@ -103,6 +108,54 @@ const seedDespiece = async (api: MockApi, page: Page) => {
   stubCatalog(api)
   api.post('/optimize/', planResponse())
   await seedOptimizer(page, [boardMaterial()], DESPIECE)
+}
+
+const HARD_TAPE = edgeBandingProduct({
+  id: '21',
+  code: 'TC-CHM-22-CD',
+  name: 'TAPACANTO CHAMPAGNE 22X1MM',
+  alias: 'CHM',
+  attributes: { bandType: 'Hard', width: 22, thickness: 1 },
+})
+
+const seedFullDespiece = async (api: MockApi, page: Page) => {
+  stubCatalog(api)
+  api
+    .list<Product>('/products/', (req) =>
+      new URL(req.url()).searchParams.get('type') === 'edge_banding' ? [TAPE, HARD_TAPE] : [BOARD],
+    )
+    .post('/optimize/', planResponse())
+    .list('/additional-services/', workServices())
+  const [side, back, door, rail, top] = DESPIECE as [
+    RequirementForm,
+    RequirementForm,
+    RequirementForm,
+    RequirementForm,
+    RequirementForm,
+  ]
+  const layer = { assemblyCode: 'E1', assemblyAllowance: true }
+  await seedOptimizer(
+    page,
+    [boardMaterial()],
+    [
+      {
+        ...side,
+        specialEdges: [{ side: 'right', productId: HARD_TAPE.id }],
+        hingingCode: '2P (L)',
+      },
+      { ...back, divisionCode: 'DIV EN 5.5CM Y 3.5CM 1L CS' },
+      {
+        ...door,
+        hardEdgeCut: false,
+        edgeBanding: { ...door.edgeBanding, productId: HARD_TAPE.id, bandType: 'Hard' },
+        work: ['3P (L)', 'RAN 3MM'].map((text) => ({ text, serviceId: '', units: 1 })),
+      },
+      { ...rail, edgeBanding: { ...rail.edgeBanding, productId: '' } },
+      { ...top, ...layer },
+      { ...top, ...layer, edgeBanding: { ...back.edgeBanding } },
+      { ...back, assemblyCode: 'E2', assemblyAllowance: true },
+    ],
+  )
 }
 
 // A dialog is in the DOM before its fade-in ends, and axe measured its text half transparent: the
@@ -294,6 +347,56 @@ const SCENARIOS: Scenario[] = [
     setup: (api, page) => seedDespiece(api, page),
   },
   {
+    // Every exception the two composite columns hold: cantos especiales, a piece without its «✂ CD»,
+    // works of each kind, an assembly of two layers and a broken one, and a tape still missing.
+    name: 'optimizer-despiece-completo',
+    path: '/preorders/new',
+    roles: ['vendedor'],
+    ready: '.pieces-pane',
+    setup: (api, page) => seedFullDespiece(api, page),
+  },
+  {
+    name: 'optimizer-cantos-asistente',
+    path: '/preorders/new',
+    roles: ['vendedor'],
+    ready: '.pieces-pane',
+    viewports: ['desktop', 'infinix'],
+    setup: (api, page) => seedFullDespiece(api, page),
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Cantos por lado de la pieza 1' }).click()
+      await modalSettled(page)
+    },
+  },
+  {
+    name: 'optimizer-taller-asistente',
+    path: '/preorders/new',
+    roles: ['vendedor'],
+    ready: '.pieces-pane',
+    viewports: ['desktop', 'infinix'],
+    setup: (api, page) => seedFullDespiece(api, page),
+    act: async (page) => {
+      await page.getByLabel('Trabajo de taller de la pieza 1').fill('558')
+      await page.keyboard.press('Enter')
+      await page.getByRole('button', { name: 'Trabajos de taller de la pieza 1' }).click()
+      await modalSettled(page)
+    },
+  },
+  {
+    // A code half said: the answers under the box, the first one lit by Enter. And one left like that.
+    name: 'optimizer-taller-sugerencias',
+    path: '/preorders/new',
+    roles: ['vendedor'],
+    ready: '.pieces-pane',
+    viewports: ['desktop', 'infinix'],
+    setup: (api, page) => seedFullDespiece(api, page),
+    act: async (page) => {
+      await page.getByLabel('Trabajo de taller de la pieza 1').fill('3p')
+      await page.getByLabel('Trabajo de taller de la pieza 4').fill('2')
+      await page.keyboard.press('Enter')
+      await page.getByRole('listbox').waitFor()
+    },
+  },
+  {
     // A cell copied with Ctrl+C and two rows checked: its outline and «Pegar» in the selection bar.
     name: 'optimizer-copiar-celda',
     path: '/preorders/new',
@@ -361,6 +464,29 @@ const SCENARIOS: Scenario[] = [
     roles: ['vendedor'],
     ready: '.action-bar',
     setup: (api, page) => seedDespiece(api, page),
+  },
+  {
+    // The lines the pieces carry, a work nothing charges, and one typed by hand that is on no piece.
+    name: 'optimizer-costs-servicios',
+    path: '/preorders/new?step=costs',
+    roles: ['vendedor'],
+    ready: '.service-line',
+    setup: async (api, page) => {
+      await seedDespiece(api, page)
+      api.list('/additional-services/', workServices())
+      const [side, back, ...rest] = DESPIECE as [RequirementForm, ...RequirementForm[]]
+      const work = (text: string) => [{ text, serviceId: '', units: 1 }]
+      await seedOptimizer(
+        page,
+        [boardMaterial()],
+        [
+          { ...side, work: work('2P (L)') },
+          { ...(back as RequirementForm), work: work('FILO 45°') },
+          ...rest,
+        ],
+        [{ serviceId: 6, name: 'Ranurado', unitPrice: 2, quantity: 1 }],
+      )
+    },
   },
   {
     name: 'optimizer-quote',
@@ -946,10 +1072,23 @@ const SCENARIOS: Scenario[] = [
     ready: '.surface',
     setup: (api) => {
       api.list('/additional-services/', [
-        { id: '1', name: 'Perforación de bisagra', price: 0.5, isActive: true },
-        { id: '2', name: 'Ranura para fondo', price: 1.25, isActive: true },
-        { id: '3', name: 'Armado de módulo', price: 15, isActive: false },
+        ...workServices(),
+        additionalService({ id: '5', name: 'Armado de módulo', price: 15, isActive: false }),
       ])
+    },
+  },
+  {
+    // A service that is the shop's work: its code, how it bills.
+    name: 'service-form',
+    path: '/catalog/services',
+    roles: ['administrador'],
+    ready: '.surface',
+    setup: (api) => {
+      api.list('/additional-services/', workServices())
+    },
+    act: async (page) => {
+      await page.getByText('Abisagrado').filter({ visible: true }).click()
+      await modalSettled(page)
     },
   },
   {

@@ -2,7 +2,7 @@ import type { CutListGroup } from 'src/shared/components/CutListCards'
 import type { BoardProduct, EdgeBandingProduct } from 'src/features/products/types'
 import { specialEdgeNotation } from 'src/shared/utils/specialEdges'
 import { stripBandingPrefix } from 'src/shared/utils/text'
-import { workshopCodesLine } from 'src/shared/utils/workshopCodes'
+import { rowWorkLine } from './readWork'
 import type { MaterialForm, RequirementForm } from './optimizerForm'
 import {
   autoBandedSides,
@@ -76,7 +76,7 @@ export const requirementCutList = (
         notation: t.label,
         tape: tapeName(t.product),
       })),
-      codes: workshopCodesLine(r),
+      codes: rowWorkLine(r),
     })
   })
   return [...groups.values()]

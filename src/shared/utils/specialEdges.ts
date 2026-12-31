@@ -63,6 +63,25 @@ export const OTHER_PAIR: Record<EdgeSide, EdgeSide> = {
   bottom: 'right',
 }
 
+// Where a side is drawn when the piece is laid with its long sides across: turned 90° clockwise when
+// the height is the longer measure, as it is when the width is. One table for the thumbnail
+// (`CantoPreview`) and the assistant's drawing, so a side is in the same place on both.
+export type DrawnEdge = 'north' | 'south' | 'west' | 'east'
+const TURNED: Record<EdgeSide, DrawnEdge> = {
+  left: 'north',
+  right: 'south',
+  bottom: 'west',
+  top: 'east',
+}
+const AS_IT_IS: Record<EdgeSide, DrawnEdge> = {
+  top: 'north',
+  bottom: 'south',
+  left: 'west',
+  right: 'east',
+}
+export const drawnEdge = (side: EdgeSide, m?: PieceMeasures | null): DrawnEdge =>
+  (widthIsLonger(m) ? AS_IT_IS : TURNED)[side]
+
 const BAND_ABBR: Record<string, string> = { soft: 'CS', hard: 'CD' }
 
 const countOf = (sides: readonly string[], m?: PieceMeasures | null) => {

@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import { CButton, CFormInput } from '@coreui/react'
+import { CAlert, CButton, CFormInput } from '@coreui/react'
 import Icon from 'src/shared/icons/Icon'
 
 import SearchableSelect from 'src/shared/components/SearchableSelect'
@@ -19,6 +19,10 @@ import { servicesTotal, type ServiceLineForm } from './useServiceLines'
 interface ServiceLinesProps {
   services: ServiceLineForm[]
   catalog: AdditionalService[]
+  // Work the shop will do that nothing charges (`unbilledWorks`): said here, never blocks.
+  unbilled?: string[]
+  // What the saved quote's services add up to, while an edit makes them another figure.
+  savedTotal?: number
   onAdd: () => void
   onUpdate: <K extends keyof ServiceLineForm>(
     uid: string,
@@ -34,6 +38,8 @@ interface ServiceLinesProps {
 const ServiceLines = ({
   services,
   catalog,
+  unbilled = [],
+  savedTotal,
   onAdd,
   onUpdate,
   onRemove,
@@ -68,12 +74,27 @@ const ServiceLines = ({
   // document. The net figure that reaches the quote is computed once, in
   // `servicesNetTotal`, and shown by the breakdown below the tables.
   const total = servicesTotal(services)
+  // The services the pieces carry: one typed by hand for a work that is on no piece is money the
+  // shop never hears about.
+  const onPieces = new Set(services.filter((s) => s.fromPieces).map((s) => s.serviceId))
+  const offTheShop = (s: ServiceLineForm) =>
+    !onPieces.has(s.serviceId) && catalog.some((c) => String(c.id) === s.serviceId && c.createsWork)
 
   return (
     <div className="mb-3">
+      {unbilled.length > 0 && (
+        <CAlert color="warning" className="py-2 small">
+          El taller hará estos trabajos, pero ningún servicio los cobra:{' '}
+          <strong>{unbilled.join(', ')}</strong>. Elige su servicio en «Taller» del despiece, o
+          agrega la línea aquí.
+        </CAlert>
+      )}
       {services.length === 0 ? (
         <div className="text-body-secondary small mb-2">
-          Sin servicios adicionales. Agrega perforación, armado, instalación, etc.
+          Sin servicios adicionales.{' '}
+          {catalog.some((s) => s.createsWork)
+            ? 'Los trabajos escritos en «Taller» del despiece se agregan solos.'
+            : 'Agrega perforación, armado, instalación, etc.'}
         </div>
       ) : (
         <div className="d-flex flex-column gap-2 mb-2">
@@ -87,31 +108,52 @@ const ServiceLines = ({
               <div key={s.uid} className="service-line">
                 <div className="service-line__service">
                   <label className="form-label small mb-1">Servicio</label>
-                  <SearchableSelect
-                    size="sm"
-                    value={s.serviceId}
-                    placeholder="Seleccionar…"
-                    searchPlaceholder="Buscar servicio…"
-                    emptyText="Sin servicios que coincidan"
-                    options={optionsFor(s)}
-                    onChange={handlePick(s)}
-                    container={container}
-                  />
+                  {s.fromPieces ? (
+                    <div className="service-line__fixed">
+                      {s.name}
+                      <span className="badge status-pill status-pill--neutral ms-2">
+                        Del despiece
+                      </span>
+                    </div>
+                  ) : (
+                    <SearchableSelect
+                      size="sm"
+                      value={s.serviceId}
+                      placeholder="Seleccionar…"
+                      searchPlaceholder="Buscar servicio…"
+                      emptyText="Sin servicios que coincidan"
+                      options={optionsFor(s)}
+                      onChange={handlePick(s)}
+                      container={container}
+                    />
+                  )}
                 </div>
                 <div className="service-line__qty">
-                  <label className="form-label small mb-1" htmlFor={id('qty')}>
+                  <label
+                    className="form-label small mb-1"
+                    htmlFor={s.fromPieces ? undefined : id('qty')}
+                  >
                     Cantidad
                   </label>
-                  <CFormInput
-                    id={id('qty')}
-                    size="sm"
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    step={1}
-                    value={s.quantity}
-                    onChange={(e) => onUpdate(s.uid, 'quantity', e.target.value)}
-                  />
+                  {s.fromPieces ? (
+                    <div
+                      className="service-line__fixed"
+                      title="Sale de las piezas. Para no cobrarlo, pon el precio en 0."
+                    >
+                      {s.quantity}
+                    </div>
+                  ) : (
+                    <CFormInput
+                      id={id('qty')}
+                      size="sm"
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      step={1}
+                      value={s.quantity}
+                      onChange={(e) => onUpdate(s.uid, 'quantity', e.target.value)}
+                    />
+                  )}
                 </div>
                 <div className="service-line__price">
                   {/* The one price in the system that is typed WITH tax: it comes
@@ -140,18 +182,25 @@ const ServiceLines = ({
                   <div className="form-label small mb-1">Subtotal</div>
                   <span className="small">{fmtMoney(lineTotal)}</span>
                 </div>
+                {/* It goes away with its work, in the despiece. */}
                 <CButton
                   size="sm"
                   variant="ghost"
                   color="danger"
                   type="button"
-                  className="service-line__remove"
+                  className={`service-line__remove${s.fromPieces ? ' invisible' : ''}`}
                   title="Eliminar servicio"
                   aria-label="Eliminar servicio"
                   onClick={() => onRemove(s.uid)}
                 >
                   <Icon name="delete" />
                 </CButton>
+                {offTheShop(s) && (
+                  <div className="service-line__note small text-warning-emphasis">
+                    Ninguna pieza lleva este trabajo: el taller no lo verá. Escríbelo en «Taller»
+                    del despiece.
+                  </div>
+                )}
               </div>
             )
           })}
@@ -160,6 +209,11 @@ const ServiceLines = ({
               Servicios adicionales (IVA incluido):
             </span>
             <strong className="small">{fmtMoney(total)}</strong>
+            {savedTotal !== undefined && fmtMoney(savedTotal) !== fmtMoney(total) && (
+              <span className="text-body-secondary ms-2 small">
+                (guardado: {fmtMoney(savedTotal)})
+              </span>
+            )}
           </div>
         </div>
       )}

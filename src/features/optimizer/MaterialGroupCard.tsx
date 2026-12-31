@@ -473,8 +473,8 @@ const MaterialGroupCard = ({
           {assembly && (
             <div className="small text-body-secondary mb-2">
               <span className="text-tech">✂</span> Ensamble: cada capa es una fila con el mismo
-              código Ens. Se corta {cutRules.assemblyAllowanceMm} mm más por medida para rectificar;
-              el cliente ve la medida final.
+              código en Taller. Se corta {cutRules.assemblyAllowanceMm} mm más por medida para
+              rectificar; el cliente ve la medida final.
             </div>
           )}
           {/* The grid is for typing a despiece, the list for reading one on a phone and correcting it
