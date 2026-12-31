@@ -52,6 +52,20 @@
   background-color: rgba(var(--cui-warning-rgb), 0.18);
 }
 
+.filter-chip--danger {
+  border-color: rgba(var(--cui-danger-rgb), 0.7);
+  background-color: rgba(var(--cui-danger-rgb), 0.15);
+}
+
+// A tag that opens something instead of being removed.
+.filter-chip--button {
+  padding: 0 0.45rem;
+
+  &:hover {
+    background-color: rgba(var(--cui-primary-rgb), 0.2);
+  }
+}
+
 // The phone's filter panel (`FilterSheet`, a `BottomSheet`). Its fields are the dropdown's own
 // components, which style themselves as `.dropdown-item` rows sized for a mouse — so the sheet
 // re-sizes them for a finger through CoreUI's own dropdown variables rather than forking them.

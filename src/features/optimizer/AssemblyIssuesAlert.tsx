@@ -43,8 +43,8 @@ const AssemblyIssuesAlert = ({ issues, onGo, blocks }: AssemblyIssuesAlertProps)
           </li>
         ))}
       </ul>
-      Cada capa es una fila con el mismo código Ens, la misma medida y la misma cantidad, y el canto
-      va en una sola. {blocks}
+      Cada capa es una fila con el mismo código en Taller, la misma medida y la misma cantidad, y el
+      canto va en una sola. {blocks}
     </CAlert>
   )
 }

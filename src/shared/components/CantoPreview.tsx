@@ -11,7 +11,7 @@
 // solid orange: next to the Canto select the thumbnail then shows every banded side, which is why
 // a `2L` there can be off. Only the despiece passes it; every other surface draws as it did.
 
-import { widthIsLonger, type PieceMeasures } from 'src/shared/utils/specialEdges'
+import { drawnEdge, type DrawnEdge, type PieceMeasures } from 'src/shared/utils/specialEdges'
 
 export interface CantoSides {
   top: boolean
@@ -25,26 +25,13 @@ type Side = keyof CantoSides
 const SPECIAL = { stroke: 'var(--mb-tech)', strokeWidth: 2, strokeDasharray: '3 2' }
 
 // The thumbnail's four bars: the two horizontal ones (the long sides) and the two vertical ones.
-const BARS = {
+const BARS: Record<DrawnEdge, { x1: number; y1: number; x2: number; y2: number }> = {
   north: { x1: 1, y1: 1, x2: 27, y2: 1 },
   south: { x1: 1, y1: 17, x2: 27, y2: 17 },
   west: { x1: 1, y1: 1, x2: 1, y2: 17 },
   east: { x1: 27, y1: 1, x2: 27, y2: 17 },
 }
 
-// Turned 90° clockwise, so the height lies along the thumbnail's length; or as it is.
-const TURNED: Record<Side, keyof typeof BARS> = {
-  left: 'north',
-  right: 'south',
-  bottom: 'west',
-  top: 'east',
-}
-const AS_IT_IS: Record<Side, keyof typeof BARS> = {
-  top: 'north',
-  bottom: 'south',
-  left: 'west',
-  right: 'east',
-}
 const SIDES: Side[] = ['left', 'right', 'bottom', 'top']
 
 const CantoPreview = ({
@@ -56,15 +43,15 @@ const CantoPreview = ({
   special?: CantoSides
   measures?: PieceMeasures | null
 }) => {
-  const bar = widthIsLonger(measures) ? AS_IT_IS : TURNED
+  const bar = (s: Side) => BARS[drawnEdge(s, measures)]
   return (
     <svg width="28" height="18" viewBox="0 0 28 18" style={{ flexShrink: 0 }}>
       <rect x="1" y="1" width="26" height="16" fill="none" stroke="#adb5bd" strokeWidth="1" />
       {SIDES.filter((s) => sides[s]).map((s) => (
-        <line key={s} {...BARS[bar[s]]} stroke="#d9480f" strokeWidth="2" />
+        <line key={s} {...bar(s)} stroke="#d9480f" strokeWidth="2" />
       ))}
       {SIDES.filter((s) => special?.[s] && !sides[s]).map((s) => (
-        <line key={`special-${s}`} {...BARS[bar[s]]} {...SPECIAL} />
+        <line key={`special-${s}`} {...bar(s)} {...SPECIAL} />
       ))}
     </svg>
   )

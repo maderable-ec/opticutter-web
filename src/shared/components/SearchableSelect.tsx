@@ -18,6 +18,11 @@ interface SearchableSelectProps {
   emptyText?: string
   disabled?: boolean
   size?: 'sm' | 'lg'
+  // What the closed control shows, whatever is selected, where the column has no room for a name (the
+  // despiece shows a tape by its alias). Pass `ariaLabel` with it: the full name is then nowhere on
+  // screen.
+  toggleText?: string
+  ariaLabel?: string
   // Optional action pinned under the list (e.g. "Seleccionar otro…" opening a full-catalog
   // picker). Both props must be set for it to render; the menu closes before it fires.
   footerLabel?: string
@@ -39,6 +44,8 @@ const SearchableSelect = ({
   emptyText = 'Sin resultados',
   disabled = false,
   size,
+  toggleText,
+  ariaLabel,
   footerLabel,
   onFooterClick,
   container,
@@ -86,11 +93,10 @@ const SearchableSelect = ({
     }
   }
 
-  const toggleLabel = selected
-    ? selected.sublabel
-      ? `${selected.label} (${selected.sublabel})`
-      : selected.label
-    : placeholder
+  const fullLabel = selected?.sublabel
+    ? `${selected.label} (${selected.sublabel})`
+    : selected?.label
+  const toggleLabel = toggleText ?? fullLabel ?? placeholder
 
   const sizeClass = size === 'sm' ? ' form-select-sm' : size === 'lg' ? ' form-select-lg' : ''
 
@@ -110,8 +116,9 @@ const SearchableSelect = ({
         <button
           type="button"
           disabled={disabled}
+          aria-label={ariaLabel}
           className={`form-select text-start text-truncate${sizeClass}${
-            selected ? '' : ' text-body-secondary'
+            selected || toggleText ? '' : ' text-body-secondary'
           }`}
           style={{ width: '100%' }}
         >

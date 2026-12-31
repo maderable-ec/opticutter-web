@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { emptyRequirement, sidesFromNotation } from './optimizerForm'
 import type { RequirementForm } from './optimizerForm'
-import { applyField, pasteCopiedRows, pasteNotice, skippedFillMessage } from './usePiecesEditor'
+import {
+  applyField,
+  pasteCopiedRows,
+  pasteNotice,
+  skippedFillMessage,
+  writePasted,
+} from './usePiecesEditor'
 
 const piece = (canto: string, special: ('left' | 'right' | 'top' | 'bottom')[] = []) =>
   ({
@@ -87,5 +93,25 @@ describe('pasteNotice', () => {
     expect(pasteNotice('edgeBandingProductId', 0, 2)).toBe(
       '2 piezas sin canto quedaron sin tapacanto',
     )
+  })
+})
+
+// «Taller» is one column over four fields: a paste files each code under the work it names.
+describe('writePasted', () => {
+  it('files a workshop code under its work, beside the others the row has', () => {
+    const hinged = writePasted(piece('—'), 'work', ' 2P (L) ')
+    const both = writePasted(hinged, 'work', 'DIV 2/50')
+    expect([both.hingingCode, both.divisionCode]).toEqual(['2P (L)', 'DIV 2/50'])
+    expect(writePasted(piece('—'), 'work', 'E1').assemblyAllowance).toBe(true)
+  })
+
+  it('leaves the row alone when the code names no work', () => {
+    const row = piece('—')
+    expect(writePasted(row, 'work', '558')).toBe(row)
+  })
+
+  it('keeps a label as text and reads a measure with a decimal comma', () => {
+    expect(writePasted(piece('—'), 'label', '02').label).toBe('02')
+    expect(writePasted(piece('—'), 'height', '720,5').height).toBe(720.5)
   })
 })

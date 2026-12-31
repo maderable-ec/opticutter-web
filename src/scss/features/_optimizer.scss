@@ -725,13 +725,14 @@
   gap: 0.5rem;
 }
 
-.piece-sheet__readonly {
+.piece-sheet__extras {
   padding-top: 0.75rem;
   border-top: var(--cui-border-width) var(--cui-border-style) var(--cui-border-color);
 }
 
-// Pieces grid: 11 columns of mostly 3-4 digit numbers. Shrinking the header type and cell padding
-// buys back horizontal room so the table fits its pane without scrolling.
+// Pieces grid: 10 columns, of which «Cantos» and «Taller» hold several values each. It fits its pane on
+// a 1280 laptop, the narrowest screen a seller quotes from: a new kind of work goes in «Taller», not
+// in an eleventh column. The small header type and cell padding are part of that budget.
 .pieces-table {
   th {
     font-size: var(--mb-text-xs);
@@ -757,6 +758,140 @@
   color: var(--mb-tech-ink);
   white-space: nowrap;
   cursor: help;
+}
+
+// The «Cantos» cell: four grid columns in one `<td>`, each with its own outline and drag handle. The
+// width is definite: its four controls take exactly one line, and the tags of the 1 row in 100 that
+// has cantos especiales go to a second one instead of widening the column.
+.edges-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.1875rem;
+  width: 17.25rem;
+
+  // Everything shown closed is 2-4 characters («2L1C», «BLN»), so the caret gives up the room a
+  // name would need around it.
+  .form-select-sm {
+    padding-right: 1.25rem;
+    background-position: right 0.375rem center;
+  }
+}
+
+.edges-cell__region {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.edges-cell__sides {
+  width: 4.125rem;
+}
+
+.edges-cell__tape {
+  width: 4.375rem;
+
+  > .dropdown {
+    width: 100%;
+  }
+}
+
+// The «Taller» cell: a tag per work above the box that takes the next one. A long code («DIV EN 5.5CM
+// Y 3.5CM») is cut with an ellipsis, whole on its title, rather than widening the column.
+.work-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1875rem;
+  width: 6.25rem;
+
+  .filter-chip {
+    max-width: 100%;
+  }
+}
+
+.work-cell__entry {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.work-assistant {
+  display: grid;
+  gap: 1rem 1.5rem;
+
+  @media (min-width: 768px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+// The assistant of the edges: the piece drawn as its thumbnail lies, and the list of each side.
+.edges-assistant {
+  display: grid;
+  gap: 1rem;
+  align-items: center;
+
+  @media (min-width: 768px) {
+    grid-template-columns: minmax(0, 18rem) minmax(0, 1fr);
+  }
+}
+
+.edges-assistant__piece {
+  width: 100%;
+  max-width: 18rem;
+  margin-inline: auto;
+
+  text {
+    font-size: 13px;
+    fill: var(--cui-body-color);
+  }
+}
+
+.edges-assistant__body {
+  fill: var(--cui-tertiary-bg);
+}
+
+.edges-assistant__side {
+  cursor: pointer;
+}
+
+.edges-assistant__line {
+  stroke-width: 2;
+  stroke: var(--cui-border-color);
+
+  &.is-canto {
+    stroke-width: 5;
+    stroke: #d9480f;
+  }
+
+  &.is-special {
+    stroke-width: 5;
+    stroke: var(--mb-tech);
+    stroke-dasharray: 8 4;
+  }
+}
+
+// What the finger hits: the line alone is 2px wide.
+.edges-assistant__hit {
+  stroke: transparent;
+  stroke-width: 34;
+}
+
+.edges-assistant__sides {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.edges-assistant__row {
+  display: grid;
+  gap: 0.125rem;
+
+  @media (min-width: 768px) {
+    grid-template-columns: 11rem minmax(0, 1fr);
+    align-items: center;
+  }
 }
 
 // Optimizing overlay. The cut search runs for tens of seconds on a real job, so the wait covers the

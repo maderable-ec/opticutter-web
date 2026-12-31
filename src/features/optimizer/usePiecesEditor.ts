@@ -11,6 +11,7 @@ import {
 import type { MaterialForm, RequirementForm } from './optimizerForm'
 import { seatSpecialEdges } from './specialEdges'
 import { layerTwin, spreadAssemblyMark, withAssemblyCode } from './assemblyRows'
+import { withWork, withWorkOf, workFieldOf } from './pieceWork'
 import { nextAssemblyCode } from 'src/shared/utils/assembly'
 
 // Campos que admiten "rellenar hacia abajo" (aplicar de una fila a varias).
@@ -27,31 +28,17 @@ export type FillableField =
   | 'edgeBandingProductId'
   | 'edgeBandingBandType'
   | 'specialEdges'
+  // The whole «Taller» cell; the four after it, one work at a time (the header's menu).
+  | 'work'
   | 'hingingCode'
   | 'groovingCode'
   | 'assemblyCode'
   | 'divisionCode'
 export type FillScope = 'all' | 'selected'
 
-// Fields a pasted column of values can land in, and the ones among them that stay text (the rest
-// are measurements, parsed as numbers). The workshop codes are text even when they look numeric: "02"
-// is not "2".
-export type PasteableField =
-  | 'height'
-  | 'width'
-  | 'quantity'
-  | 'label'
-  | 'hingingCode'
-  | 'groovingCode'
-  | 'assemblyCode'
-  | 'divisionCode'
-const TEXT_FIELDS = new Set<PasteableField>([
-  'label',
-  'hingingCode',
-  'groovingCode',
-  'assemblyCode',
-  'divisionCode',
-])
+// Fields a pasted column of values can land in. The label and the workshop codes stay text (the rest
+// are measurements, parsed as numbers), even when they look numeric: "02" is not "2".
+export type PasteableField = 'height' | 'width' | 'quantity' | 'label' | 'work'
 
 // Campos por los que se puede ordenar una tabla de grupo.
 export type SortField = 'height' | 'width' | 'quantity' | 'label'
@@ -170,6 +157,7 @@ export const applyField = (
     // Read as the rest of the editor reads it: a row from before the column has no key and is on.
     return { ...r, hardEdgeCut: src.hardEdgeCut !== false }
   }
+  if (field === 'work') return withWorkOf(r, src)
   if (field === 'assemblyCode') return withAssemblyCode(r, src.assemblyCode ?? '')
   if (field === 'height' || field === 'width') return withMeasure(r, field, src[field])
   return { ...r, [field]: src[field] }
@@ -229,6 +217,7 @@ export const COPYABLE_FIELDS: Partial<Record<FillableField, string>> = {
   edgeBandingBandType: 'Tipo de canto',
   edgeBandingProductId: 'Tapacanto',
   specialEdges: 'Cantos especiales',
+  work: 'Taller',
 }
 
 // Pastes a copied cell onto `targets` (flat indices, any material), with the very rules of the fill
@@ -266,14 +255,21 @@ export const pasteNotice = (
 }
 
 // A pasted value written into a text or measure column, as typed: a measure keeps the notation
-// (`withMeasure`), an Ens code joins its assembly (`withAssemblyCode`).
-const writePasted = (r: RequirementForm, field: PasteableField, raw: string): RequirementForm => {
-  const value = TEXT_FIELDS.has(field)
-    ? raw.trim()
-    : Number.isFinite(Number(raw.trim().replace(',', '.')))
-      ? Number(raw.trim().replace(',', '.'))
-      : raw.trim()
-  if (field === 'assemblyCode') return withAssemblyCode(r, String(value))
+// (`withMeasure`), and a workshop code goes to the work it names, beside the row's other works. One
+// that names none leaves the row as it was; the grid says which (`workFieldOf`).
+export const writePasted = (
+  r: RequirementForm,
+  field: PasteableField,
+  raw: string,
+): RequirementForm => {
+  const text = raw.trim()
+  if (field === 'work') {
+    const work = workFieldOf(text)
+    return work ? withWork(r, work, text) : r
+  }
+  if (field === 'label') return { ...r, label: text }
+  const number = Number(text.replace(',', '.'))
+  const value = Number.isFinite(number) ? number : text
   if (field === 'height' || field === 'width') return withMeasure(r, field, value)
   return { ...r, [field]: value }
 }

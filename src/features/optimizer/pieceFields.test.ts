@@ -9,11 +9,15 @@ import {
   hasHardCut,
   pieceCutSize,
   pieceReadout,
+  sideChoice,
+  sideOptions,
   tapacantoOptions,
+  tapeShortName,
   withBandTypeToggle,
   withBandingProduct,
   withCanto,
   withCantoNotation,
+  withSideChoice,
 } from './pieceFields'
 
 const tape = (id: string, alias: string, bandType: 'Soft' | 'Hard'): EdgeBandingProduct => ({
@@ -293,5 +297,65 @@ describe('cantoOptions', () => {
       label: 'Sin canto',
       disabled: false,
     })
+  })
+})
+
+// The assistant: one value per side, so the Canto and a canto especial can never share one.
+describe('withSideChoice', () => {
+  const row = (over: Partial<RequirementForm> = {}): RequirementForm => ({
+    ...emptyRequirement('m1'),
+    height: 600,
+    width: 400,
+    ...over,
+  })
+
+  it('gives a side a tape of its own, taking it from the Canto', () => {
+    const r = row({ edgeBanding: banding({ productId: '1', sides: sidesFromNotation('2L') }) })
+    const next = withSideChoice(r, 'right', '3', COORD)
+    expect(next.edgeBanding.sides).toEqual({ left: true, right: false, top: false, bottom: false })
+    expect(next.specialEdges).toEqual([{ side: 'right', productId: '3' }])
+    expect([sideChoice(next, 'left'), sideChoice(next, 'right')]).toEqual(['canto', '3'])
+  })
+
+  it('gives it back to the Canto, or leaves it bare, dropping its own tape', () => {
+    const r = row({ specialEdges: [{ side: 'top', productId: '3' }] })
+    const canto = withSideChoice(r, 'top', 'canto', COORD)
+    expect([canto.edgeBanding.sides.top, canto.specialEdges]).toEqual([true, []])
+    expect(sideChoice(withSideChoice(canto, 'top', '', COORD), 'top')).toBe('')
+  })
+
+  it('brings the coordinated tape with the first side of the Canto, and keeps a chosen one', () => {
+    expect(withSideChoice(row(), 'left', 'canto', COORD).edgeBanding.productId).toBe('1')
+    const chosen = row({ edgeBanding: banding({ productId: '3' }) })
+    expect(withSideChoice(chosen, 'left', 'canto', COORD).edgeBanding.productId).toBe('3')
+  })
+})
+
+describe('sideOptions', () => {
+  const r = {
+    ...emptyRequirement('m1'),
+    edgeBanding: banding({ productId: '1', sides: sidesFromNotation('1L') }),
+  }
+
+  it('offers bare, the Canto by its tape, and the other tapes, the ones in use first', () => {
+    const options = sideOptions(r, 'right', CATALOG, 18, BY_ID, ['4'])
+    expect(options.map((o) => o.value)).toEqual(['', 'canto', '4', '2', '3'])
+    expect(options[1]?.sublabel).toBe('BLN CS · TC-1')
+    expect(options[2]?.sublabel).toBe('CHM CD · TC-4 · en uso')
+  })
+
+  it('leaves out a width that does not cover the board', () => {
+    expect(sideOptions(r, 'right', CATALOG, 36, BY_ID).map((o) => o.value)).toEqual(['', 'canto'])
+  })
+
+  it('still names what a side carries when the catalogue no longer has it', () => {
+    const gone = { ...r, specialEdges: [{ side: 'right' as const, productId: '99' }] }
+    const last = sideOptions(gone, 'right', CATALOG, 18, BY_ID).at(-1)
+    expect(last).toEqual({ value: '99', label: 'Tapacanto fuera del catálogo activo' })
+  })
+
+  it('names a tape by its alias, or by its code when it has none', () => {
+    expect(tapeShortName(tape('5', ' chm ', 'Soft'))).toBe('CHM')
+    expect(tapeShortName({ ...tape('5', '', 'Soft'), alias: null })).toBe('TC-5')
   })
 })

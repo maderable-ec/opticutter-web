@@ -13,8 +13,9 @@ import {
   selectedSides,
   sidesFromNotation,
 } from './optimizerForm'
-import { cantoFits, seatSpecialEdges } from './specialEdges'
-import type { PieceMeasures } from 'src/shared/utils/specialEdges'
+import { cantoFits, seatSpecialEdges, specialEdgeFits } from './specialEdges'
+import { sortBySide, type PieceMeasures } from 'src/shared/utils/specialEdges'
+import type { EdgeSide } from './types'
 
 // A piece's banding fields as the despiece edits them, and the piece as a list reads it. Two call
 // sites edit the same three fields — the grid on a laptop (`PieceRowsTable`) and the sheet on a
@@ -154,6 +155,91 @@ export const withBandingProduct = (
   const bandType =
     (byId.get(productId)?.attributes.bandType as BandType | undefined) ?? eb.bandType ?? ''
   return { ...eb, productId, bandType }
+}
+
+// --- One side at a time (the assistant) ------------------------------------------------------------
+
+// What a side of the piece carries: nothing (''), the Canto's own tape (`canto`), or a tape of its
+// own (its product id). One value per side is the additive rule by construction — a side cannot hold
+// both — so the assistant needs none of the re-seating the notation does.
+export const CANTO_CHOICE = 'canto'
+
+export const sideChoice = (r: RequirementForm, side: EdgeSide): string =>
+  (r.specialEdges ?? []).find((e) => e.side === side)?.productId ??
+  (r.edgeBanding.sides[side] ? CANTO_CHOICE : '')
+
+// The piece with one side changed, the others where they are. The first side given to the Canto also
+// brings the board's coordinated tape, as picking a notation does (`withCantoNotation`).
+export const withSideChoice = (
+  r: RequirementForm,
+  side: EdgeSide,
+  choice: string,
+  boardEdgeBandings: EdgeBandingProduct[],
+): RequirementForm => {
+  const isCanto = choice === CANTO_CHOICE
+  const edgeBanding = {
+    ...r.edgeBanding,
+    sides: { ...r.edgeBanding.sides, [side]: isCanto },
+  }
+  if (isCanto && !edgeBanding.productId) {
+    edgeBanding.productId = inferBandingProductId(boardEdgeBandings, edgeBanding.bandType)
+  }
+  const others = (r.specialEdges ?? []).filter((e) => e.side !== side)
+  const specialEdges =
+    choice && !isCanto ? sortBySide([...others, { side, productId: choice }]) : others
+  return { ...r, edgeBanding, specialEdges }
+}
+
+// `BLN CS`: how the shop names a tape, for the options and the grid's narrow cell. The code when it
+// has no alias (4 of 13.522 banded rows in December 2026).
+export const tapeShortName = (p: EdgeBandingProduct): string =>
+  p.alias?.trim().toUpperCase() || p.code
+
+const tapeSublabel = (p: EdgeBandingProduct): string => {
+  const abbr = BANDTYPE_ABBR[p.attributes.bandType as BandType]
+  return [[tapeShortName(p), abbr].filter(Boolean).join(' '), p.code]
+    .filter((part, k, all) => all.indexOf(part) === k)
+    .join(' · ')
+}
+
+// The choices of one side: bare, the Canto, or any tape of the catalogue whose width covers the board
+// — what the notation resolves to (`resolveSpecialEdge`), here picked by name. The tapes already in
+// use in the despiece go first. The piece's own tape is left out, since that IS the Canto, unless the
+// side already carries it.
+export const sideOptions = (
+  r: RequirementForm,
+  side: EdgeSide,
+  catalog: EdgeBandingProduct[],
+  thickness: number | undefined,
+  byId: Map<string, EdgeBandingProduct>,
+  inUse: string[] = [],
+): SelectOption[] => {
+  const current = sideChoice(r, side)
+  const own = byId.get(String(r.edgeBanding.productId))
+  const option = (p: EdgeBandingProduct, note = ''): SelectOption => ({
+    value: String(p.id),
+    label: stripBandingPrefix(p.name),
+    sublabel: tapeSublabel(p) + note,
+  })
+  const listed = catalog.filter(
+    (p) => String(p.id) === current || (p !== own && specialEdgeFits(p, thickness)),
+  )
+  const used = new Set(inUse)
+  const options = [
+    { value: '', label: 'Sin canto' },
+    {
+      value: CANTO_CHOICE,
+      label: 'Canto de la pieza',
+      ...(own ? { sublabel: tapeSublabel(own) } : {}),
+    },
+    ...listed.filter((p) => used.has(String(p.id))).map((p) => option(p, ' · en uso')),
+    ...listed.filter((p) => !used.has(String(p.id))).map((p) => option(p)),
+  ]
+  // A tape the active catalogue no longer has still has to show as what the side carries.
+  if (!options.some((o) => o.value === current)) {
+    options.push({ value: current, label: 'Tapacanto fuera del catálogo activo' })
+  }
+  return options
 }
 
 // --- The cut size ---------------------------------------------------------------------------------
